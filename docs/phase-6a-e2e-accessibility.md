@@ -64,3 +64,22 @@ Local results (Chromium): 34/34 on the JSON store; 68/68 on PostgreSQL 17 with `
   individual accounts the prefill is unnecessary and reveals the bootstrap username — product decision.
 - Contrast of some small admin captions passes axe at the tested sizes; a design review of 8–9 px text is still recommended.
 - Browsers: Chromium only (CI). Safari/iOS is not covered.
+
+## Phase 6B — Retention E2E (`tests/e2e/retention.spec.ts`, PostgreSQL only)
+
+Builds on PR #6 (migration 2 · `dc_retention_runs`, `runRetention`, `/api/status` retention block). Playwright starts **two
+servers on the same isolated store**: the primary one has no `CRON_SECRET` (like Production today), the second one
+(`E2E.cronBaseURL`) has a synthetic secret. Seeding and fault injection use direct SQL on `doctor_cards_e2e`; injected
+triggers are always dropped in `finally`. The specs skip without `E2E_DATABASE_URL` (CI provides PostgreSQL).
+
+| Scenario | Proven |
+|---|---|
+| Dry run → real run | bearer dry run counts 2 expired scans and deletes nothing; real run deletes exactly the 2 expired, keeps the recent one; two `SUCCEEDED` rows (`dry_run` true/false, trigger `cron`, affected 2); dashboard "متأخر" warning before, **no warning after** |
+| No `CRON_SECRET` | without credentials, with the would-be secret, `Bearer ` and `Bearer undefined` → 401; where a secret exists, wrong / longer / scheme-less → 401; nothing recorded; dashboard says the schedule cannot run |
+| STARTED not recordable | trigger makes the `dc_retention_runs` insert fail → 500, expired scans untouched, no run rows |
+| Deletion fails | trigger makes `DELETE FROM dc_scans` fail → 500 with `failureRecorded: true`; `FAILED` row with the error; status `lastFailureKind: failed`; dashboard "فشل آخر تشغيل"; the next good run deletes and **clears** the warning |
+| Stuck | a run `STARTED` 20 min ago after an older success → status `stuck`, dashboard "تشغيل بدأ ولم يُسجَّل انتهاؤه" |
+| Unavailable | run table unreadable → status `{ unavailable: true, stale: true }`, dashboard "تعذر قراءة حالة…" (table restored in `finally`) |
+| Admin trigger | signed-in admin dry run is recorded with trigger `admin` |
+
+Local: 82/82 on PostgreSQL 17 with `--repeat-each=2` (41 tests), zero FK/server errors; JSON store 34 passed + 7 skipped.

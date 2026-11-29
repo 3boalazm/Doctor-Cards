@@ -26,6 +26,14 @@ export async function resetStore() {
   }
 }
 
+/** Direct SQL against the dedicated E2E database (guarded in env.ts). For seeding and fault injection in PostgreSQL-only specs. */
+export async function sql<T extends Record<string, unknown> = Record<string, unknown>>(text: string, params: unknown[] = []) {
+  if (!E2E.databaseUrl) throw new Error('sql() needs E2E_DATABASE_URL');
+  const client = new pg.Client({ connectionString: E2E.databaseUrl });
+  await client.connect();
+  try { return (await client.query(text, params)).rows as T[]; } finally { await client.end(); }
+}
+
 /**
  * Counts in-flight requests of a browser context and waits for them to finish. Used before a context closes so a
  * request from one test (e.g. the public profile's scan call) can never reach the server after the next test's reset.
