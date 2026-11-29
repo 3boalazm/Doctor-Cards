@@ -85,9 +85,10 @@ CREATE INDEX IF NOT EXISTS dc_retention_runs_started ON dc_retention_runs(starte
 
 export type Migration = { version: number; name: string; sql: string };
 /**
- * Append-only. Never edit a released migration — add a new version. Each migration runs exactly once per
- * database, atomically with its version row. Write them idempotently anyway (IF NOT EXISTS / guarded
- * backfills): a database created by an earlier runtime-DDL release has the tables but no version rows yet.
+ * Append-only, versions 1..n without gaps. Never edit a released migration — add a new version. Each runs
+ * exactly once per database (see applySchema). The baseline is written idempotently because databases
+ * created by earlier runtime-DDL releases already have the tables but no version rows yet; later migrations
+ * may be non-idempotent (e.g. data transformations) — the engine guarantees single execution.
  */
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline', sql: BASELINE },
@@ -104,26 +105,53 @@ export async function appliedMigrations(query: Query): Promise<number[]> {
   return (await query(`SELECT version FROM dc_schema_migrations ORDER BY version`)).rows.map((r) => Number(r.version));
 }
 
+/** Runs `fn` inside ONE transaction on ONE connection (BEGIN … COMMIT, ROLLBACK on error). */
+export type TransactionRunner = <T>(fn: (query: Query) => Promise<T>) => Promise<T>;
 /**
- * Runs every migration not yet recorded, in order. Each one is sent as ONE multi-statement simple query —
- * which PostgreSQL executes as a single implicit transaction — together with a transaction-scoped advisory
- * lock and its version row, so a migration and its record commit or roll back together, and concurrent
- * migrators (two cold starts, or the script) serialise. Works over a pool: no session state is kept.
- * `query` must accept multi-statement SQL without parameters.
+ * Transaction runner for a query function bound to a single session (a pg.Client, a PGlite instance).
+ * Never use it with a pool — consecutive pool queries may run on different connections; see db.ts#pgTransaction.
  */
-export async function applySchema(query: Query, migrations: Migration[] = MIGRATIONS) {
-  await query(`CREATE TABLE IF NOT EXISTS dc_schema_migrations (version integer PRIMARY KEY, name text NOT NULL DEFAULT '', applied_at timestamptz NOT NULL DEFAULT now())`);
-  const done = new Set(await appliedMigrations(query));
-  const applied: number[] = [];
-  for (const migration of migrations) {
-    if (done.has(migration.version)) continue;
-    if (!/^[a-z0-9_]+$/.test(migration.name) || !Number.isInteger(migration.version)) throw new Error(`Invalid migration ${migration.version}`);
-    await query(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK_KEY});
-${migration.sql};
-INSERT INTO dc_schema_migrations (version, name) VALUES (${migration.version}, '${migration.name}') ON CONFLICT (version) DO NOTHING;`);
-    applied.push(migration.version);
-  }
-  return { version: migrations[migrations.length - 1]?.version ?? 0, applied };
+export const singleSessionTransaction = (query: Query): TransactionRunner => async (fn) => {
+  await query('BEGIN');
+  try { const result = await fn(query); await query('COMMIT'); return result; }
+  catch (error) { await query('ROLLBACK').catch(() => undefined); throw error; } // the original error is rethrown
+};
+
+export const SCHEMA_AHEAD = 'SCHEMA_AHEAD';
+export const MIGRATION_HISTORY_INVALID = 'MIGRATION_HISTORY_INVALID';
+/** The code's own list must be 1..n; a database's recorded history must be a prefix of it. */
+function checkHistory(recorded: number[], migrations: Migration[]) {
+  migrations.forEach((m, i) => {
+    if (m.version !== i + 1 || !/^[a-z0-9_]+$/.test(m.name)) throw new Error(`${MIGRATION_HISTORY_INVALID}: code migration list must be versions 1..n with snake_case names (found ${m.version} '${m.name}' at position ${i + 1})`);
+  });
+  const latest = migrations.length;
+  const ahead = recorded.filter((v) => v > latest);
+  if (ahead.length) throw new Error(`${SCHEMA_AHEAD}: the database records schema version(s) ${ahead.join(', ')} but this code only knows up to ${latest}. Deploy the newer code instead of migrating backwards.`);
+  if (!recorded.every((v, i) => v === i + 1)) throw new Error(`${MIGRATION_HISTORY_INVALID}: recorded versions [${recorded.join(', ')}] are not a contiguous 1..k history. Investigate before migrating.`);
+}
+
+/**
+ * Applies every pending migration, exactly once, in order — all inside ONE transaction on ONE connection:
+ *   1. take a transaction-scoped advisory lock (so concurrent migrators — two cold starts, or the script — queue here),
+ *   2. only then read the recorded versions and reject future/unknown or non-contiguous histories,
+ *   3. run each pending migration and insert its version row.
+ * Everything commits together or rolls back together. A migrator that waited on the lock re-reads the
+ * history after the first one committed and finds nothing to do. Transaction-scoped locks also work through
+ * PgBouncer transaction pooling (Neon's pooled endpoint).
+ */
+export async function applySchema(transaction: TransactionRunner, migrations: Migration[] = MIGRATIONS) {
+  return transaction(async (query) => {
+    await query(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK_KEY})`);
+    await query(`CREATE TABLE IF NOT EXISTS dc_schema_migrations (version integer PRIMARY KEY, name text NOT NULL DEFAULT '', applied_at timestamptz NOT NULL DEFAULT now())`);
+    const recorded = (await query(`SELECT version FROM dc_schema_migrations ORDER BY version`)).rows.map((r) => Number(r.version));
+    checkHistory(recorded, migrations);
+    const pending = migrations.slice(recorded.length);
+    for (const migration of pending) {
+      await query(migration.sql);
+      await query(`INSERT INTO dc_schema_migrations (version, name) VALUES ($1, $2)`, [migration.version, migration.name]);
+    }
+    return { version: migrations.length, applied: pending.map((m) => m.version) };
+  });
 }
 
 const COL: Record<string, string> = { doctorNameAr: 'doctor_name_ar', doctorNameEn: 'doctor_name_en', specialty: 'specialty', phone: 'phone', whatsapp: 'whatsapp', email: 'email', clinicAddress: 'clinic_address', mapsUrl: 'maps_url', website: 'website', bio: 'bio', portraitData: 'portrait_data', edition: 'edition', consentProfile: 'consent_profile', consentPhoto: 'consent_photo' };
@@ -157,10 +185,12 @@ const printJobRow = (r: Row): PrintJob => ({ id: String(r.id), at: iso(r.at)!, a
  * cold start applies pending migrations (one SELECT when there are none). Set it to false once tables are
  * managed by `npm run db:migrate`, so the runtime role needs no DDL rights.
  */
-export function createPgStore(query: Query, options: { manageSchema?: boolean } = {}) {
+export function createPgStore(query: Query, options: { manageSchema?: boolean; transaction?: TransactionRunner } = {}) {
   const manageSchema = options.manageSchema ?? true;
+  // Pools must pass a real per-connection runner (db.ts#pgTransaction); the default suits single-session queries (tests).
+  const transaction = options.transaction ?? singleSessionTransaction(query);
   let ready: Promise<unknown> | null = null;
-  const init = () => (ready ??= (manageSchema ? applySchema(query) : Promise.resolve()).catch((e) => { ready = null; throw e; }));
+  const init = () => (ready ??= (manageSchema ? applySchema(transaction) : Promise.resolve()).catch((e) => { ready = null; throw e; }));
   const runRow = (r: Row): RetentionRun => ({ id: String(r.id), trigger: r.trigger as RetentionRun['trigger'], dryRun: Boolean(r.dry_run), status: r.status as RetentionRun['status'], startedAt: iso(r.started_at)!, finishedAt: iso(r.finished_at) ?? null, durationMs: r.duration_ms == null ? null : Number(r.duration_ms), affected: r.affected == null ? null : Number(r.affected), error: r.error == null ? null : String(r.error) });
 
   async function insertAudit(action: string, actor: Actor, cardId: string | null, details: string) {

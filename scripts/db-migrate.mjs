@@ -16,7 +16,7 @@ if (major < 22 || (major === 22 && minor < 18)) {
   process.exit(2);
 }
 // Dynamic imports so the version check above runs before Node tries to load .ts files.
-const { applySchema, appliedMigrations, MIGRATIONS, SCHEMA_VERSION } = await import('../src/lib/store-pg.ts');
+const { applySchema, appliedMigrations, singleSessionTransaction, MIGRATIONS, SCHEMA_VERSION } = await import('../src/lib/store-pg.ts');
 const { pgConnectionConfig } = await import('../src/lib/pg-ssl.ts');
 
 const url = process.env.DATABASE_URL_UNPOOLED || process.env.POSTGRES_URL_NON_POOLING || process.env.DIRECT_URL || '';
@@ -42,7 +42,8 @@ try {
   if (!apply) {
     console.log('Dry run — nothing changed. Re-run with --apply to apply pending migrations.');
   } else {
-    const { applied } = await applySchema(query);
+    // One transaction on this client: advisory lock → read + validate history → apply pending → record.
+    const { applied } = await applySchema(singleSessionTransaction(query));
     const after = await appliedMigrations(query);
     console.log(`Applied: ${applied.length ? applied.join(', ') : 'nothing (already up to date)'} · recorded versions now: ${after.join(', ')}`);
   }

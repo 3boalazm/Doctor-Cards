@@ -1,4 +1,4 @@
-import { databaseUrl, pgQuery } from './db';
+import { databaseUrl, pgQuery, pgTransaction } from './db';
 import { createPgStore } from './store-pg';
 import * as json from './store-json';
 import { PERSISTENCE_NOT_CONFIGURED, resolvePersistence } from './persistence-mode';
@@ -7,7 +7,7 @@ export type { DoctorCard, ListedCard, AdminSummary, PrintJob, AnalyticsSummary, 
 /** 'postgres' | 'local-json' (dev/tests only) | 'missing' (a Vercel deployment without a DB — store calls throw). */
 export const persistenceMode = resolvePersistence(databaseUrl(), process.env.VERCEL_ENV);
 // DC_SKIP_RUNTIME_SCHEMA=1 → tables are managed by `npm run db:migrate` and the runtime role needs no DDL rights.
-const pg = persistenceMode === 'postgres' ? createPgStore(pgQuery, { manageSchema: process.env.DC_SKIP_RUNTIME_SCHEMA !== '1' }) : null;
+const pg = persistenceMode === 'postgres' ? createPgStore(pgQuery, { manageSchema: process.env.DC_SKIP_RUNTIME_SCHEMA !== '1', transaction: pgTransaction }) : null;
 // Fail loudly rather than silently writing to the JSON file on a serverless deployment. The error is thrown
 // lazily (per call), so builds and module loading still succeed; only actual data access fails.
 const refuse = new Proxy({}, { get: () => async () => { throw new Error(PERSISTENCE_NOT_CONFIGURED); } }) as typeof json;

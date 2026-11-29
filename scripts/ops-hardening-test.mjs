@@ -11,7 +11,7 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { resolvePersistence, PERSISTENCE_NOT_CONFIGURED } from '../src/lib/persistence-mode.ts';
 import { isCronAuthorized } from '../src/lib/cron-auth.ts';
 import { pgConnectionConfig, INSECURE_DATABASE_TLS } from '../src/lib/pg-ssl.ts';
-import { applySchema, appliedMigrations, createPgStore, MIGRATIONS, SCHEMA_VERSION } from '../src/lib/store-pg.ts';
+import { applySchema, appliedMigrations, createPgStore, singleSessionTransaction, MIGRATIONS, SCHEMA_VERSION, SCHEMA_AHEAD, MIGRATION_HISTORY_INVALID } from '../src/lib/store-pg.ts';
 import { runRetention, summarizeRetention, RETENTION_STUCK_MINUTES } from '../src/lib/retention.ts';
 
 // ---------- F8 — never fall back to the JSON file on a Vercel deployment ----------
@@ -60,9 +60,11 @@ assert.ok(!dbSource.includes('rejectUnauthorized: false'), 'certificate verifica
 
 // ---------- F6 — versioned migrations ----------
 const pgliteQuery = (db) => async (text, params) => (params?.length ? db.query(text, params) : { rows: ((await db.exec(text)).at(-1)?.rows ?? []) });
+const tx = (db) => singleSessionTransaction(pgliteQuery(db));
 const versionsOf = async (db) => (await db.query('SELECT version FROM dc_schema_migrations ORDER BY version')).rows.map((r) => r.version);
 const allVersions = MIGRATIONS.map((m) => m.version);
 assert.equal(SCHEMA_VERSION, allVersions.at(-1));
+assert.deepEqual(allVersions, allVersions.map((_, i) => i + 1), 'code migrations are 1..n');
 
 // Runtime with manageSchema:false never creates tables.
 const empty = new PGlite();
@@ -72,15 +74,33 @@ await assert.rejects(() => createPgStore(pgliteQuery(empty), { manageSchema: fal
 const db = new PGlite();
 const query = pgliteQuery(db);
 assert.deepEqual(await appliedMigrations(query), [], 'no versions before the first migration');
-assert.deepEqual(await applySchema(query), { version: SCHEMA_VERSION, applied: allVersions });
-assert.deepEqual(await applySchema(query), { version: SCHEMA_VERSION, applied: [] }, 'applied migrations are not executed again');
+assert.deepEqual(await applySchema(tx(db)), { version: SCHEMA_VERSION, applied: allVersions });
+assert.deepEqual(await applySchema(tx(db)), { version: SCHEMA_VERSION, applied: [] }, 'applied migrations are not executed again');
 assert.deepEqual(await versionsOf(db), allVersions, 'each version recorded exactly once');
 
+// Ordering: the advisory lock is the first statement of the transaction; history is read after it, before COMMIT.
+const trace = [];
+const traced = (inner) => async (text, params) => { trace.push(text.trim().split(/\s+/).slice(0, 3).join(' ')); return inner(text, params); };
+await applySchema(singleSessionTransaction(traced(query)));
+assert.equal(trace[0], 'BEGIN'); assert.match(trace[1], /^SELECT pg_advisory_xact_lock/, 'lock is taken before anything is read');
+const readAt = trace.findIndex((t) => t.startsWith('SELECT version FROM'));
+assert.ok(readAt > 1 && readAt < trace.indexOf('COMMIT'), 'history is read under the lock, inside the same transaction');
+
 // Atomicity: a failing migration leaves neither its changes nor its version row behind.
-const failing = [...MIGRATIONS, { version: 99, name: 'broken', sql: 'CREATE TABLE dc_half_done (id int); SELECT * FROM table_that_does_not_exist' }];
-await assert.rejects(() => applySchema(query, failing));
+const failing = [...MIGRATIONS, { version: allVersions.length + 1, name: 'broken', sql: 'CREATE TABLE dc_half_done (id int); SELECT * FROM table_that_does_not_exist' }];
+await assert.rejects(() => applySchema(tx(db), failing));
 assert.equal((await db.query(`SELECT to_regclass('dc_half_done') IS NULL AS absent`)).rows[0].absent, true, 'partial DDL of a failed migration is rolled back');
 assert.deepEqual(await versionsOf(db), allVersions, 'a failed migration is not recorded');
+
+// History validation: unknown future versions and gaps are refused, as are malformed code lists.
+const ahead = new PGlite();
+await applySchema(tx(ahead), [...MIGRATIONS, { version: allVersions.length + 1, name: 'from_newer_code', sql: 'SELECT 1' }]);
+await assert.rejects(() => applySchema(tx(ahead)), (e) => e.message.startsWith(SCHEMA_AHEAD), 'a database migrated by newer code is refused');
+const gap = new PGlite();
+await applySchema(tx(gap));
+await gap.query('DELETE FROM dc_schema_migrations WHERE version = 1');
+await assert.rejects(() => applySchema(tx(gap)), (e) => e.message.startsWith(MIGRATION_HISTORY_INVALID), 'a non-contiguous history is refused');
+await assert.rejects(() => applySchema(tx(new PGlite()), [MIGRATIONS[0], { version: 3, name: 'skips_two', sql: 'SELECT 1' }]), (e) => e.message.startsWith(MIGRATION_HISTORY_INVALID), 'a code list with gaps is refused');
 
 const base = { doctorNameEn: '', specialty: 'x', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, consentPhoto: false, extras: {} };
 
@@ -99,14 +119,14 @@ await legacy.exec(`
     ('00000000-0000-0000-0000-000000000002', 't-noconsent', 'L-2', 'قديم بدون موافقة', 'ACTIVE', false),
     ('00000000-0000-0000-0000-000000000003', 't-suspended', 'L-3', 'قديم موقوف', 'SUSPENDED', true);`);
 const legacyQuery = pgliteQuery(legacy);
-assert.deepEqual((await applySchema(legacyQuery)).applied, allVersions);
+assert.deepEqual((await applySchema(tx(legacy))).applied, allVersions);
 const statusOf = async (target, token) => (await target.query('SELECT profile_status FROM dc_cards WHERE token = $1', [token])).rows[0].profile_status;
 assert.equal(await statusOf(legacy, 't-consented'), 'PUBLISHED', 'legacy ACTIVE + consented card is published by the one-time backfill');
 assert.equal(await statusOf(legacy, 't-noconsent'), 'DRAFT');
 assert.equal(await statusOf(legacy, 't-suspended'), 'DRAFT');
 const legacyStore = createPgStore(legacyQuery);
 const legacyDraft = await legacyStore.createCard({ ...base, doctorNameAr: 'مسودة بموافقة', edition: 'STANDARD', consentProfile: true, profileStatus: 'DRAFT' }, null);
-await applySchema(legacyQuery);
+await applySchema(tx(legacy));
 assert.equal(await statusOf(legacy, legacyDraft.token), 'DRAFT', 're-running migrations must not publish a consented draft');
 
 // Database created by the earlier runtime-DDL release (tables + profile_status, but no version rows): the
@@ -120,7 +140,7 @@ const unpublished = await eraStore.createCard({ ...base, doctorNameAr: 'غير �
 await eraStore.setProfileStatus(unpublished.token, 'UNPUBLISHED', null);
 await runtimeQuery(MIGRATIONS[0].sql);
 assert.equal(await statusOf(runtimeEra, consentedDraft.token), 'DRAFT', 're-running the baseline SQL must not publish a consented draft');
-assert.deepEqual((await applySchema(runtimeQuery)).applied, allVersions, 'a pre-versioning database gets its baseline recorded');
+assert.deepEqual((await applySchema(tx(runtimeEra))).applied, allVersions, 'a pre-versioning database gets its baseline recorded');
 assert.equal(await statusOf(runtimeEra, consentedDraft.token), 'DRAFT', 'DRAFT preserved through the versioned upgrade');
 assert.equal(await statusOf(runtimeEra, unpublished.token), 'UNPUBLISHED', 'UNPUBLISHED preserved through the versioned upgrade');
 
