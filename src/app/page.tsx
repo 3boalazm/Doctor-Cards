@@ -33,7 +33,19 @@ type AdminIdentity = { name: string; username: string; role: 'OWNER' | 'OPERATOR
 type AuditEntry = { id: string; at: string; actorName: string; action: string; cardSerial: string | null; details: string };
 type Analytics = { totalCards: number; unclaimedCards: number; activeCards: number; suspendedCards: number; revokedCards: number; publishedCards: number; distributedCards: number; totalScans: number; scansThisMonth: number; monthly: { month: string; count: number }[]; topCards: { serial: string; name: string; scans: number }[] };
 type TeamMember = { id: string; username: string; displayName: string; role: 'OWNER' | 'OPERATOR'; createdAt: string; disabledAt: string | null };
-type StatusInfo = { persistence: 'postgres' | 'local-json'; nodeEnv: string; cronConfigured: boolean };
+type RetentionStatus = { unavailable?: false; lastRunAt: string | null; lastRunDeleted: number | null; lastFailureAt: string | null; lastFailureKind: 'failed' | 'stuck' | null; stale: boolean; staleAfterHours: number } | { unavailable: true; stale: true };
+type StatusInfo = { persistence: 'postgres' | 'local-json' | 'missing'; nodeEnv: string; cronConfigured: boolean; retention?: RetentionStatus | null };
+const formatWhen = (iso: string) => new Date(iso).toLocaleString('ar-EG-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' });
+/** Retention health for the overview banner: null when healthy (or not applicable), otherwise the warning to show. */
+function retentionWarning(info: StatusInfo | null): { title: string; text: string } | null {
+  if (!info || info.persistence !== 'postgres' || !info.retention) return null;
+  if (info.retention.unavailable) return { title: 'تعذر قراءة حالة حذف سجلات المسح', text: 'لم يتمكن الخادم من قراءة سجل تشغيلات الحذف من قاعدة البيانات. راجع سجلات Vercel.' };
+  const { lastRunAt, lastFailureAt, lastFailureKind, stale, staleAfterHours } = info.retention;
+  if (!info.cronConfigured) return { title: 'حذف سجلات المسح المجدول لا يعمل', text: `CRON_SECRET غير مضبوط في بيئة الإنتاج، فيُرفض التشغيل اليومي ولا تُحذف سجلات المسح الأقدم من 60 يومًا.${lastRunAt ? ` آخر تشغيل ناجح: ${formatWhen(lastRunAt)}.` : ' لم يُسجَّل أي تشغيل ناجح بعد.'}` };
+  if (lastFailureAt && (!lastRunAt || lastFailureAt > lastRunAt)) return { title: 'فشل آخر تشغيل لحذف سجلات المسح', text: `${lastFailureKind === 'stuck' ? 'تشغيل بدأ ولم يُسجَّل انتهاؤه' : 'آخر محاولة فاشلة'}: ${formatWhen(lastFailureAt)}. راجع سجل النشاط وسجلات Vercel.` };
+  if (stale) return { title: 'حذف سجلات المسح متأخر', text: lastRunAt ? `آخر تشغيل ناجح منذ أكثر من ${staleAfterHours} ساعة (${formatWhen(lastRunAt)}). تحقق من Vercel → Cron Jobs.` : 'لم يُسجَّل أي تشغيل ناجح بعد. تحقق من Vercel → Cron Jobs بعد أول موعد مجدول (03:00 UTC).' };
+  return null;
+}
 
 export default function Home() {
   const [cards, setCards] = useState<Card[]>([]);
@@ -293,13 +305,16 @@ export default function Home() {
 
     <section className="main-area">
       <MedicalLineArt className="admin-art"/>
-      <header className="topbar"><div className="breadcrumb"><span>مساحة العمل</span><span className="crumb-sep">/</span><b>{view === 'overview' ? 'نظرة عامة' : view === 'analytics' ? 'التحليلات' : view === 'activity' ? 'سجل النشاط' : 'المستخدمون'}</b></div><div className="top-actions">{statusInfo && <span className={`environment${statusInfo.persistence === 'postgres' ? ' env-prod' : ' env-local'}`}><i/> {statusInfo.persistence === 'postgres' ? 'PostgreSQL متصل' : 'تخزين محلي — تطوير'}</span>}<div className="top-avatar">{managerInitial}</div><button type="button" className="top-logout" aria-label="خروج" onClick={() => void signOut()}><ArrowLeft size={14}/><span>خروج</span></button></div></header>
+      <header className="topbar"><div className="breadcrumb"><span>مساحة العمل</span><span className="crumb-sep">/</span><b>{view === 'overview' ? 'نظرة عامة' : view === 'analytics' ? 'التحليلات' : view === 'activity' ? 'سجل النشاط' : 'المستخدمون'}</b></div><div className="top-actions">{statusInfo && <span className={`environment ${statusInfo.persistence === 'postgres' ? 'env-prod' : statusInfo.persistence === 'missing' ? 'env-missing' : 'env-local'}`}><i/> {statusInfo.persistence === 'postgres' ? 'PostgreSQL متصل' : statusInfo.persistence === 'missing' ? 'قاعدة البيانات غير مضبوطة' : 'تخزين محلي — تطوير'}</span>}<div className="top-avatar">{managerInitial}</div><button type="button" className="top-logout" aria-label="خروج" onClick={() => void signOut()}><ArrowLeft size={14}/><span>خروج</span></button></div></header>
 
       {view === 'overview' && <div className="content">
         <div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line"/> مركز إدارة الكروت</div><h1>مرحبًا، {admin?.name ?? 'مدير النظام'} <span>👋</span></h1><p className="subheading">نظرة سريعة على بروفايلات الدكاترة والكروت الصادرة.</p></div><button className="primary-button" onClick={openCreate}><Plus size={18}/> إضافة دكتور</button></div>
         {statusInfo?.persistence === 'postgres'
           ? <div className="prototype-note ok"><span className="note-mark"><ShieldCheck size={16}/></span><div><b>قاعدة البيانات متصلة</b><span>البيانات تُحفظ في PostgreSQL مع سجل نشاط كامل للموافقات والطباعة والتسليم.</span></div></div>
-          : <div className="prototype-note"><span className="note-mark"><Activity size={16}/></span><div><b>تخزين محلي للتطوير</b><span>البيانات على هذا الجهاز فقط. لا تدخل بيانات حقيقية (أطباء حقيقيين) قبل ضبط POSTGRES_URL / DATABASE_URL في بيئة الإنتاج.</span></div></div>}
+          : statusInfo?.persistence === 'missing'
+            ? <div className="prototype-note warn"><span className="note-mark"><Activity size={16}/></span><div><b>قاعدة البيانات غير مضبوطة على هذا النشر</b><span>لا يوجد POSTGRES_URL / DATABASE_URL في هذه البيئة، لذلك يرفض النظام الحفظ بدل أن يفقد البيانات في ملف مؤقت.</span></div></div>
+            : <div className="prototype-note"><span className="note-mark"><Activity size={16}/></span><div><b>تخزين محلي للتطوير</b><span>البيانات على هذا الجهاز فقط. لا تدخل بيانات حقيقية (أطباء حقيقيين) قبل ضبط POSTGRES_URL / DATABASE_URL في بيئة الإنتاج.</span></div></div>}
+        {(() => { const warning = retentionWarning(statusInfo); return warning && <div className="prototype-note warn" role="status"><span className="note-mark"><Activity size={16}/></span><div><b>{warning.title}</b><span>{warning.text}</span></div></div>; })()}
         <div className="stats-grid">
           <Stat icon={<Users size={18}/>} label="إجمالي الكروت" value={String(cards.length).padStart(2, '0')} hint="كل الإصدارات" tone="mint"/>
           <Stat icon={<BadgeCheck size={18}/>} label="بروفايلات منشورة" value={String(publishedCount).padStart(2, '0')} hint="متاحة عبر QR" tone="blue"/>

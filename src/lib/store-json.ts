@@ -6,6 +6,7 @@ import { generateClaimPin, encryptClaimPin, decryptClaimPin, verifyClaimPin } fr
 import { CONSENT_TEXT_VERSION, consentActorName, type Actor, type ConsentEvent, type ConsentSource } from './consent';
 import type { AuditEntry } from './audit';
 import { hashPassword, verifyPassword } from './passwords';
+import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention';
 
 export type ProfileStatus = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
 export type PrintStatus = 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
@@ -54,7 +55,7 @@ export type AnalyticsSummary = {
 };
 type ScanEvent = { cardId: string; at: string };
 type StoredCard = Omit<DoctorCard, 'hasClaimPin'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null };
-type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[] };
+type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[]; retentionRuns: RetentionRun[] };
 
 // DC_DATA_DIR lets browser E2E runs use a fresh, throwaway store (tests/e2e); default is ./.data for local dev.
 const dataDir = process.env.DC_DATA_DIR ? path.resolve(process.env.DC_DATA_DIR) : path.join(process.cwd(), '.data');
@@ -62,7 +63,7 @@ const dataFile = path.join(dataDir, 'store.json');
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 // P1 local development adapter only. Production uses PostgreSQL (store-pg.ts); see docs/audit-remediation.md.
-const emptyStore = (): Store => ({ cards: [], scans: [], monthly: {}, admins: [], consents: [], audit: [], printJobs: [] });
+const emptyStore = (): Store => ({ cards: [], scans: [], monthly: {}, admins: [], consents: [], audit: [], printJobs: [], retentionRuns: [] });
 
 async function readStore(): Promise<Store> {
   try {
@@ -84,7 +85,7 @@ async function readStore(): Promise<Store> {
         claimLockedUntil: card.claimLockedUntil ?? null,
       };
     });
-    return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [] };
+    return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [], retentionRuns: raw.retentionRuns ?? [] };
   } catch { return emptyStore(); }
 }
 async function writeStore(store: Store) {
@@ -148,12 +149,53 @@ const currentMonth = () => new Date().toISOString().slice(0, 7);
 function scanSummary(store: Store, cardId: string) {
   return Object.entries(store.monthly).filter(([key]) => key.startsWith(`${cardId}:`)).reduce((sum, [, count]) => sum + count, 0);
 }
+export const SCAN_RETENTION_DAYS = 60;
+const retentionCutoff = (now = Date.now()) => now - SCAN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+/** Drops detailed scan events older than the retention window; returns how many were removed. */
 function pruneEvents(store: Store, now = Date.now()) {
-  const cutoff = now - 60 * 24 * 60 * 60 * 1000;
+  const cutoff = retentionCutoff(now);
+  const before = store.scans.length;
   store.scans = store.scans.filter((event) => new Date(event.at).getTime() >= cutoff);
+  return before - store.scans.length;
 }
-export async function cleanupExpiredScans() {
-  return mutate((store) => { pruneEvents(store); });
+export async function cleanupExpiredScans(): Promise<number> {
+  return mutate((store) => pruneEvents(store));
+}
+/** Non-destructive: how many scan events a retention run would delete right now. */
+export async function countExpiredScans(): Promise<number> {
+  const store = await readStore();
+  const cutoff = retentionCutoff();
+  return store.scans.filter((event) => new Date(event.at).getTime() < cutoff).length;
+}
+/** Durable retention-run record (see src/lib/retention.ts). Keeps the latest 200 runs. */
+export async function startRetentionRun(trigger: RetentionTrigger, dryRun: boolean): Promise<RetentionRun> {
+  return mutate((store) => {
+    const run: RetentionRun = { id: randomUUID(), trigger, dryRun, status: 'STARTED', startedAt: new Date().toISOString(), finishedAt: null, durationMs: null, affected: null, error: null };
+    store.retentionRuns = [...store.retentionRuns, run].slice(-200);
+    return run;
+  });
+}
+export async function finishRetentionRun(id: string, outcome: RetentionOutcome): Promise<RetentionRun> {
+  return mutate((store) => {
+    const run = store.retentionRuns.find((item) => item.id === id && item.status === 'STARTED');
+    if (!run) throw new Error(`Retention run ${id} is not open`);
+    const finishedAt = new Date();
+    Object.assign(run, {
+      status: outcome.status, finishedAt: finishedAt.toISOString(), durationMs: finishedAt.getTime() - new Date(run.startedAt).getTime(),
+      affected: outcome.status === 'SUCCEEDED' ? outcome.affected : null, error: outcome.status === 'FAILED' ? outcome.error : null,
+    });
+    return { ...run };
+  });
+}
+export async function retentionOverview(): Promise<RetentionOverview> {
+  const runs = (await readStore()).retentionRuns.slice().sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const stuckBefore = Date.now() - RETENTION_STUCK_MINUTES * 60 * 1000;
+  return {
+    lastSuccess: runs.find((run) => run.status === 'SUCCEEDED' && !run.dryRun) ?? null,
+    lastDryRun: runs.find((run) => run.status === 'SUCCEEDED' && run.dryRun) ?? null,
+    lastFailure: runs.find((run) => run.status === 'FAILED') ?? null,
+    lastStuck: runs.find((run) => run.status === 'STARTED' && new Date(run.startedAt).getTime() < stuckBefore) ?? null,
+  };
 }
 
 export async function listCards(): Promise<ListedCard[]> {
@@ -397,6 +439,11 @@ export async function recordAdminLogin(admin: AdminSummary | null, username: str
 export async function listAudit(limit = 100): Promise<(AuditEntry & { cardSerial: string | null })[]> {
   const store = await readStore();
   return store.audit.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, Math.min(Math.max(limit, 1), 250));
+}
+/** Most recent audit entry with one of the given action codes (e.g. the last RETENTION_RUN), or null. */
+export async function lastAudit(actions: string[]): Promise<(AuditEntry & { cardSerial: string | null }) | null> {
+  const store = await readStore();
+  return store.audit.filter((entry) => actions.includes(entry.action)).sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
 }
 export async function listConsents(cardId: string): Promise<ConsentEvent[]> {
   const store = await readStore();

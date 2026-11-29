@@ -296,6 +296,10 @@ body:has(.app-shell),body:has(.login-screen){background:var(--a-bg)}
 .app-shell .environment.env-local i{background:var(--a-amber)}
 .app-shell .prototype-note.ok{background:linear-gradient(135deg,rgba(52,199,123,.12),rgba(22,163,99,.06));border-color:rgba(52,199,123,.3)}
 .app-shell .prototype-note.ok .note-mark{color:var(--a-green)}
+.app-shell .prototype-note.warn{background:linear-gradient(135deg,rgba(242,184,91,.14),rgba(239,106,90,.06));border-color:rgba(242,184,91,.38)}
+.app-shell .prototype-note.warn .note-mark{color:var(--a-amber-text);background:rgba(242,184,91,.16)}
+.app-shell .environment.env-missing{color:var(--a-red-text);border-color:rgba(239,106,90,.4)}
+.app-shell .environment.env-missing i{background:var(--a-red)}
 
 .app-shell .profile-tag,.app-shell .print-tag{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;padding:3px 8px;border-radius:999px;border:1px solid var(--a-edge);color:var(--a-text-2);margin:1px 2px;white-space:nowrap}
 .app-shell .profile-tag i,.app-shell .print-tag i{width:6px;height:6px;border-radius:50%;background:var(--a-text-3)}

@@ -6,13 +6,18 @@ import { normalizeExtras } from './profile-extras.ts'; // explicit extension: lo
 import { generateClaimPin, encryptClaimPin, decryptClaimPin, verifyClaimPin } from './claim-pin.ts';
 import { hashPassword, verifyPassword } from './passwords.ts';
 import { CONSENT_TEXT_VERSION, consentActorName } from './consent.ts';
+import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention.ts';
 
 export type Query = (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 type Create = Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus };
 type DetailsPatch = Partial<Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'edition' | 'consentProfile' | 'consentPhoto'>>;
 export type DisableResult = { ok: true; admin: AdminSummary } | { ok: false; reason: 'not-found' | 'last-owner' };
 
-const SCHEMA = `
+/**
+ * Migration 1 — baseline. Matches every database created by earlier runtime-DDL releases, and is safe to run
+ * on them: every statement is IF NOT EXISTS / guarded, and the only data backfill is guarded (see below).
+ */
+const BASELINE = `
 CREATE SEQUENCE IF NOT EXISTS dc_serial_seq;
 CREATE TABLE IF NOT EXISTS dc_cards (
   id uuid PRIMARY KEY, token text UNIQUE NOT NULL, serial text UNIQUE NOT NULL,
@@ -28,10 +33,17 @@ ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS extras jsonb NOT NULL DEFAULT '{}'
 ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS claim_pin text;
 ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS claim_failures integer NOT NULL DEFAULT 0;
 ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS claim_locked_until timestamptz;
-ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS profile_status text NOT NULL DEFAULT 'DRAFT';
+-- Lifecycle separation. The backfill (ACTIVE + consented cards become PUBLISHED) runs ONLY in the same
+-- transaction that first creates profile_status. Re-running this script must never touch existing rows:
+-- an unconditional UPDATE here would publish every consented DRAFT on each run.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'dc_cards' AND column_name = 'profile_status') THEN
+    ALTER TABLE dc_cards ADD COLUMN profile_status text NOT NULL DEFAULT 'DRAFT';
+    UPDATE dc_cards SET profile_status = 'PUBLISHED' WHERE status = 'ACTIVE' AND consent_profile;
+  END IF;
+END $$;
 ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS print_status text NOT NULL DEFAULT 'NOT_PRINTED';
--- Lifecycle separation backfill: ACTIVE, consented cards become PUBLISHED; everything else stays DRAFT.
-UPDATE dc_cards SET profile_status = 'PUBLISHED' WHERE status = 'ACTIVE' AND consent_profile AND profile_status = 'DRAFT';
 CREATE TABLE IF NOT EXISTS dc_scans (card_id uuid NOT NULL REFERENCES dc_cards(id) ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS dc_scans_at ON dc_scans(at);
 CREATE TABLE IF NOT EXISTS dc_monthly (card_id uuid NOT NULL REFERENCES dc_cards(id) ON DELETE CASCADE, month text NOT NULL, count integer NOT NULL DEFAULT 0, PRIMARY KEY (card_id, month));
@@ -62,6 +74,86 @@ CREATE TABLE IF NOT EXISTS dc_print_jobs (
 );
 ALTER TABLE dc_print_jobs ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'PRINT_INITIATED';`;
 
+/** Migration 2 — durable retention-run records (src/lib/retention.ts), read by /api/status. */
+const RETENTION_RUNS = `
+CREATE TABLE IF NOT EXISTS dc_retention_runs (
+  id uuid PRIMARY KEY, trigger text NOT NULL CHECK (trigger IN ('cron','admin')), dry_run boolean NOT NULL,
+  status text NOT NULL CHECK (status IN ('STARTED','SUCCEEDED','FAILED')),
+  started_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz, duration_ms integer, affected integer, error text
+);
+CREATE INDEX IF NOT EXISTS dc_retention_runs_started ON dc_retention_runs(started_at DESC);`;
+
+export type Migration = { version: number; name: string; sql: string };
+/**
+ * Append-only, versions 1..n without gaps. Never edit a released migration — add a new version. Each runs
+ * exactly once per database (see applySchema). The baseline is written idempotently because databases
+ * created by earlier runtime-DDL releases already have the tables but no version rows yet; later migrations
+ * may be non-idempotent (e.g. data transformations) — the engine guarantees single execution.
+ */
+export const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'baseline', sql: BASELINE },
+  { version: 2, name: 'retention_runs', sql: RETENTION_RUNS },
+];
+/** Latest schema version this code expects. */
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+const MIGRATION_LOCK_KEY = 727274; // arbitrary constant shared by every migrator (runtime and scripts/db-migrate.mjs)
+
+/** Versions already recorded in dc_schema_migrations (empty for a database that predates versioning). */
+export async function appliedMigrations(query: Query): Promise<number[]> {
+  const { rows } = await query(`SELECT to_regclass('dc_schema_migrations') IS NOT NULL AS present`);
+  if (!rows[0]?.present) return [];
+  return (await query(`SELECT version FROM dc_schema_migrations ORDER BY version`)).rows.map((r) => Number(r.version));
+}
+
+/** Runs `fn` inside ONE transaction on ONE connection (BEGIN … COMMIT, ROLLBACK on error). */
+export type TransactionRunner = <T>(fn: (query: Query) => Promise<T>) => Promise<T>;
+/**
+ * Transaction runner for a query function bound to a single session (a pg.Client, a PGlite instance).
+ * Never use it with a pool — consecutive pool queries may run on different connections; see db.ts#pgTransaction.
+ */
+export const singleSessionTransaction = (query: Query): TransactionRunner => async (fn) => {
+  await query('BEGIN');
+  try { const result = await fn(query); await query('COMMIT'); return result; }
+  catch (error) { await query('ROLLBACK').catch(() => undefined); throw error; } // the original error is rethrown
+};
+
+export const SCHEMA_AHEAD = 'SCHEMA_AHEAD';
+export const MIGRATION_HISTORY_INVALID = 'MIGRATION_HISTORY_INVALID';
+/** The code's own list must be 1..n; a database's recorded history must be a prefix of it. */
+function checkHistory(recorded: number[], migrations: Migration[]) {
+  migrations.forEach((m, i) => {
+    if (m.version !== i + 1 || !/^[a-z0-9_]+$/.test(m.name)) throw new Error(`${MIGRATION_HISTORY_INVALID}: code migration list must be versions 1..n with snake_case names (found ${m.version} '${m.name}' at position ${i + 1})`);
+  });
+  const latest = migrations.length;
+  const ahead = recorded.filter((v) => v > latest);
+  if (ahead.length) throw new Error(`${SCHEMA_AHEAD}: the database records schema version(s) ${ahead.join(', ')} but this code only knows up to ${latest}. Deploy the newer code instead of migrating backwards.`);
+  if (!recorded.every((v, i) => v === i + 1)) throw new Error(`${MIGRATION_HISTORY_INVALID}: recorded versions [${recorded.join(', ')}] are not a contiguous 1..k history. Investigate before migrating.`);
+}
+
+/**
+ * Applies every pending migration, exactly once, in order — all inside ONE transaction on ONE connection:
+ *   1. take a transaction-scoped advisory lock (so concurrent migrators — two cold starts, or the script — queue here),
+ *   2. only then read the recorded versions and reject future/unknown or non-contiguous histories,
+ *   3. run each pending migration and insert its version row.
+ * Everything commits together or rolls back together. A migrator that waited on the lock re-reads the
+ * history after the first one committed and finds nothing to do. Transaction-scoped locks also work through
+ * PgBouncer transaction pooling (Neon's pooled endpoint).
+ */
+export async function applySchema(transaction: TransactionRunner, migrations: Migration[] = MIGRATIONS) {
+  return transaction(async (query) => {
+    await query(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK_KEY})`);
+    await query(`CREATE TABLE IF NOT EXISTS dc_schema_migrations (version integer PRIMARY KEY, name text NOT NULL DEFAULT '', applied_at timestamptz NOT NULL DEFAULT now())`);
+    const recorded = (await query(`SELECT version FROM dc_schema_migrations ORDER BY version`)).rows.map((r) => Number(r.version));
+    checkHistory(recorded, migrations);
+    const pending = migrations.slice(recorded.length);
+    for (const migration of pending) {
+      await query(migration.sql);
+      await query(`INSERT INTO dc_schema_migrations (version, name) VALUES ($1, $2)`, [migration.version, migration.name]);
+    }
+    return { version: migrations.length, applied: pending.map((m) => m.version) };
+  });
+}
+
 const COL: Record<string, string> = { doctorNameAr: 'doctor_name_ar', doctorNameEn: 'doctor_name_en', specialty: 'specialty', phone: 'phone', whatsapp: 'whatsapp', email: 'email', clinicAddress: 'clinic_address', mapsUrl: 'maps_url', website: 'website', bio: 'bio', portraitData: 'portrait_data', edition: 'edition', consentProfile: 'consent_profile', consentPhoto: 'consent_photo' };
 const PUBLIC_COLS = 'id, token, serial, doctor_name_ar, doctor_name_en, specialty, phone, whatsapp, email, clinic_address, maps_url, website, bio, edition, status, profile_status, print_status, distribution_status, distributed_at, consent_profile, consent_photo, created_at';
 const LIST_COLS = PUBLIC_COLS.split(', ').map((c) => `c.${c}`).join(', ');
@@ -88,9 +180,18 @@ const auditRow = (r: Row): AuditEntry => ({ id: String(r.id), at: iso(r.at)!, ac
 const consentRow = (r: Row): ConsentEvent => ({ id: String(r.id), at: iso(r.at)!, cardId: String(r.card_id), cardSerial: r.card_serial == null ? '' : String(r.card_serial), kind: r.kind as ConsentEvent['kind'], action: r.action as ConsentEvent['action'], source: r.source as ConsentSource, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), textVersion: String(r.text_version) });
 const printJobRow = (r: Row): PrintJob => ({ id: String(r.id), at: iso(r.at)!, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), sheet: String(r.sheet), bleed: Boolean(r.bleed), cropMarks: Boolean(r.crop_marks), note: String(r.note ?? ''), cardTokens: Array.isArray(r.card_tokens) ? r.card_tokens.map(String) : [], status: (String(r.status ?? 'PRINT_INITIATED') as PrintJob['status']) });
 
-export function createPgStore(query: Query) {
+/**
+ * manageSchema (default true) keeps today's behaviour of a self-provisioning runtime: the first query of each
+ * cold start applies pending migrations (one SELECT when there are none). Set it to false once tables are
+ * managed by `npm run db:migrate`, so the runtime role needs no DDL rights.
+ */
+export function createPgStore(query: Query, options: { manageSchema?: boolean; transaction?: TransactionRunner } = {}) {
+  const manageSchema = options.manageSchema ?? true;
+  // Pools must pass a real per-connection runner (db.ts#pgTransaction); the default suits single-session queries (tests).
+  const transaction = options.transaction ?? singleSessionTransaction(query);
   let ready: Promise<unknown> | null = null;
-  const init = () => (ready ??= query(SCHEMA).catch((e) => { ready = null; throw e; }));
+  const init = () => (ready ??= (manageSchema ? applySchema(transaction) : Promise.resolve()).catch((e) => { ready = null; throw e; }));
+  const runRow = (r: Row): RetentionRun => ({ id: String(r.id), trigger: r.trigger as RetentionRun['trigger'], dryRun: Boolean(r.dry_run), status: r.status as RetentionRun['status'], startedAt: iso(r.started_at)!, finishedAt: iso(r.finished_at) ?? null, durationMs: r.duration_ms == null ? null : Number(r.duration_ms), affected: r.affected == null ? null : Number(r.affected), error: r.error == null ? null : String(r.error) });
 
   async function insertAudit(action: string, actor: Actor, cardId: string | null, details: string) {
     await query(`INSERT INTO dc_audit (id, actor_id, actor_name, action, card_id, details) VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), actor?.id ?? null, actor?.name ?? 'النظام', action, cardId, details]);
@@ -296,7 +397,42 @@ export function createPgStore(query: Query) {
       const { rows } = await query(`SELECT * FROM dc_cards WHERE token = $1 AND status = 'ACTIVE' AND consent_profile AND profile_status = 'PUBLISHED'`, [token]);
       return rows[0] ? toCard(rows[0]) : null;
     },
-    async cleanupExpiredScans() { await init(); await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`); },
+    /** Deletes detailed scan events older than 60 days (monthly aggregates are kept); returns how many were removed. */
+    async cleanupExpiredScans(): Promise<number> {
+      await init();
+      const { rows } = await query(`WITH deleted AS (DELETE FROM dc_scans WHERE at < now() - interval '60 days' RETURNING 1) SELECT count(*)::int AS n FROM deleted`);
+      return Number(rows[0]?.n ?? 0);
+    },
+    /** Non-destructive: how many scan events a retention run would delete right now. */
+    async countExpiredScans(): Promise<number> {
+      await init();
+      const { rows } = await query(`SELECT count(*)::int AS n FROM dc_scans WHERE at < now() - interval '60 days'`);
+      return Number(rows[0]?.n ?? 0);
+    },
+    async startRetentionRun(trigger: RetentionTrigger, dryRun: boolean): Promise<RetentionRun> {
+      await init();
+      const { rows } = await query(`INSERT INTO dc_retention_runs (id, trigger, dry_run, status) VALUES ($1,$2,$3,'STARTED') RETURNING *`, [randomUUID(), trigger, dryRun]);
+      return runRow(rows[0]);
+    },
+    async finishRetentionRun(id: string, outcome: RetentionOutcome): Promise<RetentionRun> {
+      await init();
+      const { rows } = await query(
+        `UPDATE dc_retention_runs SET status = $2, finished_at = now(), duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int, affected = $3, error = $4
+         WHERE id = $1 AND status = 'STARTED' RETURNING *`,
+        [id, outcome.status, outcome.status === 'SUCCEEDED' ? outcome.affected : null, outcome.status === 'FAILED' ? outcome.error : null],
+      );
+      if (!rows[0]) throw new Error(`Retention run ${id} is not open`);
+      return runRow(rows[0]);
+    },
+    async retentionOverview(): Promise<RetentionOverview> {
+      await init();
+      const pick = async (where: string) => { const { rows } = await query(`SELECT * FROM dc_retention_runs WHERE ${where} ORDER BY started_at DESC LIMIT 1`); return rows[0] ? runRow(rows[0]) : null; };
+      const [lastSuccess, lastDryRun, lastFailure, lastStuck] = await Promise.all([
+        pick(`status = 'SUCCEEDED' AND NOT dry_run`), pick(`status = 'SUCCEEDED' AND dry_run`), pick(`status = 'FAILED'`),
+        pick(`status = 'STARTED' AND started_at < now() - interval '${RETENTION_STUCK_MINUTES} minutes'`),
+      ]);
+      return { lastSuccess, lastDryRun, lastFailure, lastStuck };
+    },
 
     // ---------- admins ----------
     async countAdmins() { await init(); const { rows } = await query(`SELECT count(*)::int AS n FROM dc_admins`); return Number(rows[0].n); },
@@ -343,6 +479,11 @@ export function createPgStore(query: Query) {
       await init();
       const { rows } = await query(`SELECT a.*, c.serial AS card_serial FROM dc_audit a LEFT JOIN dc_cards c ON c.id = a.card_id ORDER BY a.at DESC LIMIT $1`, [Math.min(Math.max(limit, 1), 250)]);
       return rows.map(auditRow);
+    },
+    async lastAudit(actions: string[]) {
+      await init();
+      const { rows } = await query(`SELECT a.*, c.serial AS card_serial FROM dc_audit a LEFT JOIN dc_cards c ON c.id = a.card_id WHERE a.action = ANY($1::text[]) ORDER BY a.at DESC LIMIT 1`, [actions]);
+      return rows[0] ? auditRow(rows[0]) : null;
     },
     async listConsents(cardId: string): Promise<ConsentEvent[]> {
       await init();

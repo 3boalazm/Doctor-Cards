@@ -1,11 +1,17 @@
-import { databaseUrl, pgQuery } from './db';
+import { databaseUrl, pgQuery, pgTransaction } from './db';
 import { createPgStore } from './store-pg';
 import * as json from './store-json';
+import { PERSISTENCE_NOT_CONFIGURED, resolvePersistence } from './persistence-mode';
 
 export type { DoctorCard, ListedCard, AdminSummary, PrintJob, AnalyticsSummary, MonthlyScans, ProfileStatus, PrintStatus, CardStatus, ClaimResult } from './store-json';
-// Postgres when a connection string exists (Vercel); local JSON file otherwise (dev only).
-const pg = databaseUrl() ? createPgStore(pgQuery) : null;
-const impl = pg ?? json;
+/** 'postgres' | 'local-json' (dev/tests only) | 'missing' (a Vercel deployment without a DB — store calls throw). */
+export const persistenceMode = resolvePersistence(databaseUrl(), process.env.VERCEL_ENV);
+// DC_SKIP_RUNTIME_SCHEMA=1 → tables are managed by `npm run db:migrate` and the runtime role needs no DDL rights.
+const pg = persistenceMode === 'postgres' ? createPgStore(pgQuery, { manageSchema: process.env.DC_SKIP_RUNTIME_SCHEMA !== '1', transaction: pgTransaction }) : null;
+// Fail loudly rather than silently writing to the JSON file on a serverless deployment. The error is thrown
+// lazily (per call), so builds and module loading still succeed; only actual data access fails.
+const refuse = new Proxy({}, { get: () => async () => { throw new Error(PERSISTENCE_NOT_CONFIGURED); } }) as typeof json;
+const impl = pg ?? (persistenceMode === 'missing' ? refuse : json);
 export const listCards = (...a: Parameters<typeof json.listCards>) => impl.listCards(...a);
 export const getAdminCard = (...a: Parameters<typeof json.getAdminCard>) => impl.getAdminCard(...a);
 export const createCard = (...a: Parameters<typeof json.createCard>) => impl.createCard(...a);
@@ -24,7 +30,11 @@ export const getCardForPrint = (...a: Parameters<typeof json.getCardForPrint>) =
 export const recordScan = (...a: Parameters<typeof json.recordScan>) => impl.recordScan(...a);
 export const getPublicCardSnapshot = (...a: Parameters<typeof json.getPublicCardSnapshot>) => impl.getPublicCardSnapshot(...a);
 export const cleanupExpiredScans = (...a: Parameters<typeof json.cleanupExpiredScans>) => impl.cleanupExpiredScans(...a);
-export const countAdmins = (...a: Parameters<typeof json.countAdmins>) => impl.countAdmins(...a);
+export const countExpiredScans = (...a: Parameters<typeof json.countExpiredScans>) => impl.countExpiredScans(...a);
+export const startRetentionRun = (...a: Parameters<typeof json.startRetentionRun>) => impl.startRetentionRun(...a);
+export const finishRetentionRun = (...a: Parameters<typeof json.finishRetentionRun>) => impl.finishRetentionRun(...a);
+export const retentionOverview = (...a: Parameters<typeof json.retentionOverview>) => impl.retentionOverview(...a);
+export const countAdmins =(...a: Parameters<typeof json.countAdmins>) => impl.countAdmins(...a);
 export const listAdmins = (...a: Parameters<typeof json.listAdmins>) => impl.listAdmins(...a);
 export const findAdminByUsername = (...a: Parameters<typeof json.findAdminByUsername>) => impl.findAdminByUsername(...a);
 export const createAdmin = (...a: Parameters<typeof json.createAdmin>) => impl.createAdmin(...a);
@@ -32,6 +42,7 @@ export const setAdminDisabled = (...a: Parameters<typeof json.setAdminDisabled>)
 export const verifyAdminCredentials = (...a: Parameters<typeof json.verifyAdminCredentials>) => impl.verifyAdminCredentials(...a);
 export const recordAdminLogin = (...a: Parameters<typeof json.recordAdminLogin>) => impl.recordAdminLogin(...a);
 export const listAudit = (...a: Parameters<typeof json.listAudit>) => impl.listAudit(...a);
+export const lastAudit = (...a: Parameters<typeof json.lastAudit>) => impl.lastAudit(...a);
 export const listConsents = (...a: Parameters<typeof json.listConsents>) => impl.listConsents(...a);
 export const recordAudit = (...a: Parameters<typeof json.recordAudit>) => impl.recordAudit(...a);
 export const recordPrintJob = (...a: Parameters<typeof json.recordPrintJob>) => impl.recordPrintJob(...a);
