@@ -42,6 +42,7 @@ Batch mixed-card imposition, template management/versioning, multi-branch clinic
 | `instrumentation.ts` retention timer disabled in prod | **Done** | Replaced by Vercel cron; dev-only timer retained with pointer comment. |
 | Fake environment banner ("بيئة تجريبية", "محفوظة محليًا") | **Done** | Banner reflects `/api/status` (PostgreSQL / local JSON) and cron configuration. |
 | No revoke / archive path | **Done** | Terminal `REVOKED` status + profile unpublish + audit; no hard delete (intentional, preserves evidence). |
+| Draft name leaked in public page `<title>`/metadata | **Done** | `/c/[token]` metadata now follows the same visibility rules as the public API, and the page hard-404s server-side for non-public cards (previously a 200 shell with the name in streamed `<title>`). |
 | No profile/print separation | **Done** | See lifecycle row above. |
 | 409 claim race | **Done** | Claim uses conditional `UPDATE … WHERE status='UNCLAIMED'` (PG) / mutex + recheck (JSON); verified one-time. |
 | Serial uniqueness under repeated deploys | **Done** | PG uses `dc_serial_seq` (monotonic); JSON dev store allocates per-prefix max+1. |
