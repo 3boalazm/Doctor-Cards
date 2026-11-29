@@ -9,7 +9,7 @@ import { AUDIT_ACTION_LABELS } from '@/lib/audit';
 import HoursEditor from '@/components/hours-editor';
 import MedicalLineArt from '@/components/medical-line-art';
 import './admin-theme.css';
-import { Activity, ArrowDownLeft, ArrowLeft, ArrowUpRight, BadgeCheck, Ban, BarChart3, Check, ChevronDown, ChevronRight, CircleHelp, Copy, CreditCard, Download, ExternalLink, FileOutput, Filter, Globe2, ImagePlus, KeyRound, LayoutDashboard, Link2, Menu, MoreHorizontal, Plus, Pause, Pencil, Play, Printer, Search, Send, ShieldCheck, ScrollText, Stethoscope, Upload, Users, X } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowLeft, ArrowUpRight, BadgeCheck, Ban, BarChart3, Check, ChevronRight, CircleHelp, Copy, CreditCard, Download, ExternalLink, FileOutput, Filter, Globe2, ImagePlus, KeyRound, LayoutDashboard, Plus, Pause, Pencil, Play, Printer, Search, Send, ShieldCheck, ScrollText, Stethoscope, Upload, Users, X } from 'lucide-react';
 
 type Card = {
   id: string; doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string;
