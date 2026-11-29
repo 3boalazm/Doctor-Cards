@@ -31,7 +31,10 @@ export const recordScan = (...a: Parameters<typeof json.recordScan>) => impl.rec
 export const getPublicCardSnapshot = (...a: Parameters<typeof json.getPublicCardSnapshot>) => impl.getPublicCardSnapshot(...a);
 export const cleanupExpiredScans = (...a: Parameters<typeof json.cleanupExpiredScans>) => impl.cleanupExpiredScans(...a);
 export const countExpiredScans = (...a: Parameters<typeof json.countExpiredScans>) => impl.countExpiredScans(...a);
-export const countAdmins = (...a: Parameters<typeof json.countAdmins>) => impl.countAdmins(...a);
+export const startRetentionRun = (...a: Parameters<typeof json.startRetentionRun>) => impl.startRetentionRun(...a);
+export const finishRetentionRun = (...a: Parameters<typeof json.finishRetentionRun>) => impl.finishRetentionRun(...a);
+export const retentionOverview = (...a: Parameters<typeof json.retentionOverview>) => impl.retentionOverview(...a);
+export const countAdmins =(...a: Parameters<typeof json.countAdmins>) => impl.countAdmins(...a);
 export const listAdmins = (...a: Parameters<typeof json.listAdmins>) => impl.listAdmins(...a);
 export const findAdminByUsername = (...a: Parameters<typeof json.findAdminByUsername>) => impl.findAdminByUsername(...a);
 export const createAdmin = (...a: Parameters<typeof json.createAdmin>) => impl.createAdmin(...a);

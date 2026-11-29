@@ -1,16 +1,24 @@
-// Versioned schema migration over a DIRECT (non-pooled) connection.
+// Versioned schema migrations over a DIRECT (non-pooled) connection.
 //
-//   npm run db:migrate            → dry run: shows the target (host masked) and schema version, changes nothing
-//   npm run db:migrate -- --apply → creates/upgrades tables and records the version in dc_schema_migrations
+//   npm run db:migrate            → dry run: connects read-only, lists applied and pending migrations, changes nothing
+//   npm run db:migrate -- --apply → applies each pending migration atomically with its dc_schema_migrations row
 //
 // Reads DATABASE_URL_UNPOOLED, POSTGRES_URL_NON_POOLING or DIRECT_URL (in that order) from the environment.
 // Never prints the connection string. Run it against Preview first; Production requires owner approval.
 // After the first successful apply, set DC_SKIP_RUNTIME_SCHEMA=1 so the runtime role no longer runs DDL.
+//
+// Requires Node ≥ 22.18 (built-in TypeScript type stripping loads src/lib/*.ts directly; see package.json engines).
 import pg from 'pg';
-import { applySchema, SCHEMA_VERSION } from '../src/lib/store-pg.ts';
-import { pgSslOption } from '../src/lib/pg-ssl.ts';
 
-const LOCK_KEY = 727274; // arbitrary constant: serialises concurrent migrators via pg_advisory_lock
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 18)) {
+  console.error(`db:migrate needs Node >= 22.18 (found ${process.versions.node}): it loads TypeScript sources with Node's built-in type stripping.`);
+  process.exit(2);
+}
+// Dynamic imports so the version check above runs before Node tries to load .ts files.
+const { applySchema, appliedMigrations, MIGRATIONS, SCHEMA_VERSION } = await import('../src/lib/store-pg.ts');
+const { pgConnectionConfig } = await import('../src/lib/pg-ssl.ts');
+
 const url = process.env.DATABASE_URL_UNPOOLED || process.env.POSTGRES_URL_NON_POOLING || process.env.DIRECT_URL || '';
 const apply = process.argv.includes('--apply');
 
@@ -20,20 +28,24 @@ if (!url) {
 }
 let target = '(unparseable URL)';
 try { const { hostname, pathname } = new URL(url); target = `${hostname.replace(/^[^.]+/, '***')}${pathname}`; } catch { /* keep placeholder */ }
-console.log(`Target: ${target} · schema version ${SCHEMA_VERSION}`);
-if (!apply) {
-  console.log('Dry run — nothing changed. Re-run with --apply to create/upgrade tables.');
-  process.exit(0);
-}
+console.log(`Target: ${target} · code schema version ${SCHEMA_VERSION}`);
 
-const client = new pg.Client({ connectionString: url, ssl: pgSslOption(url) });
+let config;
+try { config = pgConnectionConfig(url); } catch (error) { console.error(error.message); process.exit(1); }
+const client = new pg.Client(config);
 await client.connect();
 try {
-  await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
-  const version = await applySchema((text, params) => client.query(text, params));
-  const { rows } = await client.query('SELECT version, applied_at FROM dc_schema_migrations ORDER BY version');
-  console.log(`Applied schema version ${version}. Recorded versions: ${rows.map((r) => r.version).join(', ')}`);
+  const query = (text, params) => client.query(text, params);
+  const before = await appliedMigrations(query);
+  const pending = MIGRATIONS.filter((m) => !before.includes(m.version));
+  console.log(`Recorded versions: ${before.length ? before.join(', ') : 'none'} · pending: ${pending.length ? pending.map((m) => `${m.version} (${m.name})`).join(', ') : 'none'}`);
+  if (!apply) {
+    console.log('Dry run — nothing changed. Re-run with --apply to apply pending migrations.');
+  } else {
+    const { applied } = await applySchema(query);
+    const after = await appliedMigrations(query);
+    console.log(`Applied: ${applied.length ? applied.join(', ') : 'nothing (already up to date)'} · recorded versions now: ${after.join(', ')}`);
+  }
 } finally {
-  await client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]).catch(() => undefined);
   await client.end();
 }

@@ -148,9 +148,36 @@ try {
   const analyticsBody = await analytics.json();
   assert.ok(analyticsBody.totalCards >= createdTokens.length, 'analytics must reflect stored cards');
   const cronDenied = await fetch(`${base}/api/cron/scan-retention`);
-  assert.equal(cronDenied.status, 401, 'retention cron must reject unauthenticated calls without CRON_SECRET');
+  assert.equal(cronDenied.status, 401, 'retention cron must reject calls without credentials');
   const wrongBearer = await fetch(`${base}/api/cron/scan-retention`, { headers: { authorization: 'Bearer not-the-secret' } });
   assert.equal(wrongBearer.status, 401, 'a wrong bearer token must be rejected');
+  const cronSecret = process.env.TEST_CRON_SECRET;
+  if (cronSecret) {
+    // The scheduled run authenticates with the bearer only (no admin cookie) — exercise exactly that path.
+    const bearer = { authorization: `Bearer ${cronSecret}` };
+    assert.equal((await fetch(`${base}/api/cron/scan-retention`, { headers: { authorization: `Bearer ${cronSecret}x` } })).status, 401, 'a longer bearer must be rejected');
+    assert.equal((await fetch(`${base}/api/cron/scan-retention`, { headers: { authorization: cronSecret } })).status, 401, 'the secret without the Bearer scheme must be rejected');
+    // Seed one expired scan event for a synthetic card, then verify the dry run counts it without deleting it.
+    const storeFile = new URL('../.data/store.json', import.meta.url);
+    const seeded = JSON.parse(await readFile(storeFile, 'utf8'));
+    const seedCard = seeded.cards.find((item) => item.token === createdTokens[0]);
+    const expiredAt = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+    seeded.scans = [...(seeded.scans ?? []), { cardId: seedCard.id, at: expiredAt }];
+    await writeFile(storeFile, JSON.stringify(seeded, null, 2));
+    const expiredCount = async () => JSON.parse(await readFile(storeFile, 'utf8')).scans.filter((event) => event.at === expiredAt && event.cardId === seedCard.id).length;
+    const bearerDry = await fetch(`${base}/api/cron/scan-retention?dryRun=1`, { headers: bearer });
+    assert.equal(bearerDry.status, 200, 'a valid CRON_SECRET bearer may dry-run retention');
+    const bearerDryBody = await bearerDry.json();
+    assert.equal(bearerDryBody.via, 'cron'); assert.ok(bearerDryBody.wouldDelete >= 1, 'dry run counts the expired scan'); assert.ok(bearerDryBody.runId);
+    assert.equal(await expiredCount(), 1, 'a dry run must not delete scan rows');
+    const bearerRun = await fetch(`${base}/api/cron/scan-retention`, { method: 'POST', headers: bearer });
+    assert.equal(bearerRun.status, 200, 'a valid CRON_SECRET bearer may run retention');
+    const bearerRunBody = await bearerRun.json();
+    assert.ok(bearerRunBody.deleted >= 1); assert.equal(bearerRunBody.auditRecorded, true);
+    assert.equal(await expiredCount(), 0, 'the real run deletes the expired scan');
+    const runs = JSON.parse(await readFile(storeFile, 'utf8')).retentionRuns ?? [];
+    assert.ok(runs.some((run) => run.id === bearerRunBody.runId && run.status === 'SUCCEEDED' && run.trigger === 'cron'), 'the cron run is recorded durably');
+  }
   const dryRun = await fetch(`${base}/api/cron/scan-retention?dryRun=1`, { headers: { cookie } });
   assert.equal(dryRun.status, 200, 'an authenticated admin may dry-run retention');
   const dryBody = await dryRun.json();

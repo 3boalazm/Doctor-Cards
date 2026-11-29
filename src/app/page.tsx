@@ -32,14 +32,16 @@ type AdminIdentity = { name: string; username: string; role: 'OWNER' | 'OPERATOR
 type AuditEntry = { id: string; at: string; actorName: string; action: string; cardSerial: string | null; details: string };
 type Analytics = { totalCards: number; unclaimedCards: number; activeCards: number; suspendedCards: number; revokedCards: number; publishedCards: number; distributedCards: number; totalScans: number; scansThisMonth: number; monthly: { month: string; count: number }[]; topCards: { serial: string; name: string; scans: number }[] };
 type TeamMember = { id: string; username: string; displayName: string; role: 'OWNER' | 'OPERATOR'; createdAt: string; disabledAt: string | null };
-type StatusInfo = { persistence: 'postgres' | 'local-json' | 'missing'; nodeEnv: string; cronConfigured: boolean; retention?: { lastRunAt: string | null; lastRunDetails: string | null; lastFailureAt: string | null; stale: boolean; staleAfterHours: number } };
+type RetentionStatus = { unavailable?: false; lastRunAt: string | null; lastRunDeleted: number | null; lastFailureAt: string | null; lastFailureKind: 'failed' | 'stuck' | null; stale: boolean; staleAfterHours: number } | { unavailable: true; stale: true };
+type StatusInfo = { persistence: 'postgres' | 'local-json' | 'missing'; nodeEnv: string; cronConfigured: boolean; retention?: RetentionStatus | null };
 const formatWhen = (iso: string) => new Date(iso).toLocaleString('ar-EG-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' });
 /** Retention health for the overview banner: null when healthy (or not applicable), otherwise the warning to show. */
 function retentionWarning(info: StatusInfo | null): { title: string; text: string } | null {
   if (!info || info.persistence !== 'postgres' || !info.retention) return null;
-  const { lastRunAt, lastFailureAt, stale, staleAfterHours } = info.retention;
+  if (info.retention.unavailable) return { title: 'تعذر قراءة حالة حذف سجلات المسح', text: 'لم يتمكن الخادم من قراءة سجل تشغيلات الحذف من قاعدة البيانات. راجع سجلات Vercel.' };
+  const { lastRunAt, lastFailureAt, lastFailureKind, stale, staleAfterHours } = info.retention;
   if (!info.cronConfigured) return { title: 'حذف سجلات المسح المجدول لا يعمل', text: `CRON_SECRET غير مضبوط في بيئة الإنتاج، فيُرفض التشغيل اليومي ولا تُحذف سجلات المسح الأقدم من 60 يومًا.${lastRunAt ? ` آخر تشغيل ناجح: ${formatWhen(lastRunAt)}.` : ' لم يُسجَّل أي تشغيل ناجح بعد.'}` };
-  if (lastFailureAt && (!lastRunAt || lastFailureAt > lastRunAt)) return { title: 'فشل آخر تشغيل لحذف سجلات المسح', text: `آخر محاولة فاشلة: ${formatWhen(lastFailureAt)}. راجع سجل النشاط وسجلات Vercel.` };
+  if (lastFailureAt && (!lastRunAt || lastFailureAt > lastRunAt)) return { title: 'فشل آخر تشغيل لحذف سجلات المسح', text: `${lastFailureKind === 'stuck' ? 'تشغيل بدأ ولم يُسجَّل انتهاؤه' : 'آخر محاولة فاشلة'}: ${formatWhen(lastFailureAt)}. راجع سجل النشاط وسجلات Vercel.` };
   if (stale) return { title: 'حذف سجلات المسح متأخر', text: lastRunAt ? `آخر تشغيل ناجح منذ أكثر من ${staleAfterHours} ساعة (${formatWhen(lastRunAt)}). تحقق من Vercel → Cron Jobs.` : 'لم يُسجَّل أي تشغيل ناجح بعد. تحقق من Vercel → Cron Jobs بعد أول موعد مجدول (03:00 UTC).' };
   return null;
 }
