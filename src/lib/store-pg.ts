@@ -62,6 +62,21 @@ CREATE TABLE IF NOT EXISTS dc_print_jobs (
 );
 ALTER TABLE dc_print_jobs ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'PRINT_INITIATED';`;
 
+/** Bump whenever SCHEMA changes, so `npm run db:migrate` records which version a database is on. */
+export const SCHEMA_VERSION = 1;
+
+/**
+ * Idempotently creates/upgrades every table and records the version in dc_schema_migrations.
+ * Used by scripts/db-migrate.mjs (direct, non-pooled connection) and by tests. Must be called with a
+ * query function that accepts multi-statement SQL without parameters.
+ */
+export async function applySchema(query: Query) {
+  await query(`CREATE TABLE IF NOT EXISTS dc_schema_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
+  await query(SCHEMA);
+  await query(`INSERT INTO dc_schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`, [SCHEMA_VERSION]);
+  return SCHEMA_VERSION;
+}
+
 const COL: Record<string, string> = { doctorNameAr: 'doctor_name_ar', doctorNameEn: 'doctor_name_en', specialty: 'specialty', phone: 'phone', whatsapp: 'whatsapp', email: 'email', clinicAddress: 'clinic_address', mapsUrl: 'maps_url', website: 'website', bio: 'bio', portraitData: 'portrait_data', edition: 'edition', consentProfile: 'consent_profile', consentPhoto: 'consent_photo' };
 const PUBLIC_COLS = 'id, token, serial, doctor_name_ar, doctor_name_en, specialty, phone, whatsapp, email, clinic_address, maps_url, website, bio, edition, status, profile_status, print_status, distribution_status, distributed_at, consent_profile, consent_photo, created_at';
 const LIST_COLS = PUBLIC_COLS.split(', ').map((c) => `c.${c}`).join(', ');
@@ -88,9 +103,14 @@ const auditRow = (r: Row): AuditEntry => ({ id: String(r.id), at: iso(r.at)!, ac
 const consentRow = (r: Row): ConsentEvent => ({ id: String(r.id), at: iso(r.at)!, cardId: String(r.card_id), cardSerial: r.card_serial == null ? '' : String(r.card_serial), kind: r.kind as ConsentEvent['kind'], action: r.action as ConsentEvent['action'], source: r.source as ConsentSource, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), textVersion: String(r.text_version) });
 const printJobRow = (r: Row): PrintJob => ({ id: String(r.id), at: iso(r.at)!, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), sheet: String(r.sheet), bleed: Boolean(r.bleed), cropMarks: Boolean(r.crop_marks), note: String(r.note ?? ''), cardTokens: Array.isArray(r.card_tokens) ? r.card_tokens.map(String) : [], status: (String(r.status ?? 'PRINT_INITIATED') as PrintJob['status']) });
 
-export function createPgStore(query: Query) {
+/**
+ * manageSchema (default true) keeps today's behaviour: the first query of each cold start runs SCHEMA.
+ * Set it to false once tables are managed by `npm run db:migrate`, so the runtime role needs no DDL rights.
+ */
+export function createPgStore(query: Query, options: { manageSchema?: boolean } = {}) {
+  const manageSchema = options.manageSchema ?? true;
   let ready: Promise<unknown> | null = null;
-  const init = () => (ready ??= query(SCHEMA).catch((e) => { ready = null; throw e; }));
+  const init = () => (ready ??= (manageSchema ? query(SCHEMA) : Promise.resolve()).catch((e) => { ready = null; throw e; }));
 
   async function insertAudit(action: string, actor: Actor, cardId: string | null, details: string) {
     await query(`INSERT INTO dc_audit (id, actor_id, actor_name, action, card_id, details) VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), actor?.id ?? null, actor?.name ?? 'النظام', action, cardId, details]);
@@ -296,7 +316,18 @@ export function createPgStore(query: Query) {
       const { rows } = await query(`SELECT * FROM dc_cards WHERE token = $1 AND status = 'ACTIVE' AND consent_profile AND profile_status = 'PUBLISHED'`, [token]);
       return rows[0] ? toCard(rows[0]) : null;
     },
-    async cleanupExpiredScans() { await init(); await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`); },
+    /** Deletes detailed scan events older than 60 days (monthly aggregates are kept); returns how many were removed. */
+    async cleanupExpiredScans(): Promise<number> {
+      await init();
+      const { rows } = await query(`WITH deleted AS (DELETE FROM dc_scans WHERE at < now() - interval '60 days' RETURNING 1) SELECT count(*)::int AS n FROM deleted`);
+      return Number(rows[0]?.n ?? 0);
+    },
+    /** Non-destructive: how many scan events a retention run would delete right now. */
+    async countExpiredScans(): Promise<number> {
+      await init();
+      const { rows } = await query(`SELECT count(*)::int AS n FROM dc_scans WHERE at < now() - interval '60 days'`);
+      return Number(rows[0]?.n ?? 0);
+    },
 
     // ---------- admins ----------
     async countAdmins() { await init(); const { rows } = await query(`SELECT count(*)::int AS n FROM dc_admins`); return Number(rows[0].n); },
@@ -343,6 +374,11 @@ export function createPgStore(query: Query) {
       await init();
       const { rows } = await query(`SELECT a.*, c.serial AS card_serial FROM dc_audit a LEFT JOIN dc_cards c ON c.id = a.card_id ORDER BY a.at DESC LIMIT $1`, [Math.min(Math.max(limit, 1), 250)]);
       return rows.map(auditRow);
+    },
+    async lastAudit(actions: string[]) {
+      await init();
+      const { rows } = await query(`SELECT a.*, c.serial AS card_serial FROM dc_audit a LEFT JOIN dc_cards c ON c.id = a.card_id WHERE a.action = ANY($1::text[]) ORDER BY a.at DESC LIMIT 1`, [actions]);
+      return rows[0] ? auditRow(rows[0]) : null;
     },
     async listConsents(cardId: string): Promise<ConsentEvent[]> {
       await init();

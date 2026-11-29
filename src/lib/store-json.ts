@@ -139,12 +139,23 @@ const currentMonth = () => new Date().toISOString().slice(0, 7);
 function scanSummary(store: Store, cardId: string) {
   return Object.entries(store.monthly).filter(([key]) => key.startsWith(`${cardId}:`)).reduce((sum, [, count]) => sum + count, 0);
 }
+export const SCAN_RETENTION_DAYS = 60;
+const retentionCutoff = (now = Date.now()) => now - SCAN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+/** Drops detailed scan events older than the retention window; returns how many were removed. */
 function pruneEvents(store: Store, now = Date.now()) {
-  const cutoff = now - 60 * 24 * 60 * 60 * 1000;
+  const cutoff = retentionCutoff(now);
+  const before = store.scans.length;
   store.scans = store.scans.filter((event) => new Date(event.at).getTime() >= cutoff);
+  return before - store.scans.length;
 }
-export async function cleanupExpiredScans() {
-  return mutate((store) => { pruneEvents(store); });
+export async function cleanupExpiredScans(): Promise<number> {
+  return mutate((store) => pruneEvents(store));
+}
+/** Non-destructive: how many scan events a retention run would delete right now. */
+export async function countExpiredScans(): Promise<number> {
+  const store = await readStore();
+  const cutoff = retentionCutoff();
+  return store.scans.filter((event) => new Date(event.at).getTime() < cutoff).length;
 }
 
 export async function listCards(): Promise<ListedCard[]> {
@@ -388,6 +399,11 @@ export async function recordAdminLogin(admin: AdminSummary | null, username: str
 export async function listAudit(limit = 100): Promise<(AuditEntry & { cardSerial: string | null })[]> {
   const store = await readStore();
   return store.audit.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, Math.min(Math.max(limit, 1), 250));
+}
+/** Most recent audit entry with one of the given action codes (e.g. the last RETENTION_RUN), or null. */
+export async function lastAudit(actions: string[]): Promise<(AuditEntry & { cardSerial: string | null }) | null> {
+  const store = await readStore();
+  return store.audit.filter((entry) => actions.includes(entry.action)).sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
 }
 export async function listConsents(cardId: string): Promise<ConsentEvent[]> {
   const store = await readStore();

@@ -149,8 +149,23 @@ try {
   assert.ok(analyticsBody.totalCards >= createdTokens.length, 'analytics must reflect stored cards');
   const cronDenied = await fetch(`${base}/api/cron/scan-retention`);
   assert.equal(cronDenied.status, 401, 'retention cron must reject unauthenticated calls without CRON_SECRET');
+  const wrongBearer = await fetch(`${base}/api/cron/scan-retention`, { headers: { authorization: 'Bearer not-the-secret' } });
+  assert.equal(wrongBearer.status, 401, 'a wrong bearer token must be rejected');
+  const dryRun = await fetch(`${base}/api/cron/scan-retention?dryRun=1`, { headers: { cookie } });
+  assert.equal(dryRun.status, 200, 'an authenticated admin may dry-run retention');
+  const dryBody = await dryRun.json();
+  assert.equal(dryBody.dryRun, true); assert.equal(typeof dryBody.wouldDelete, 'number'); assert.equal(dryBody.deleted, undefined, 'dry run must not delete');
   const cronAllowed = await fetch(`${base}/api/cron/scan-retention`, { headers: { cookie } });
   assert.equal(cronAllowed.status, 200, 'an authenticated admin may trigger retention');
+  const runBody = await cronAllowed.json();
+  assert.equal(runBody.dryRun, false); assert.equal(typeof runBody.deleted, 'number');
+  const status = await (await fetch(`${base}/api/status`, { headers: { cookie } })).json();
+  assert.equal(status.persistence, 'local-json', 'tests run on the JSON dev adapter (no VERCEL_ENV)');
+  assert.ok(status.retention?.lastRunAt, 'status must report the retention run just performed');
+  assert.equal(status.retention.stale, false, 'a run that just happened is not stale');
+  const auditAfter = await (await fetch(`${base}/api/audit?limit=200`, { headers: { cookie } })).json();
+  const auditList = Array.isArray(auditAfter) ? auditAfter : auditAfter.entries ?? auditAfter.audit ?? [];
+  assert.ok(auditList.some((entry) => entry.action === 'RETENTION_DRY_RUN'), 'dry run must be audited');
 
   console.log('Smoke tests passed: bootstrap auth, lifecycle draft→publish, consent evidence + auto-unpublish, suspension, revoke-terminal, distribution, PIN-gated claim, audit, analytics, retention.');
 } finally {
