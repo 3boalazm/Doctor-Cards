@@ -15,7 +15,7 @@
   --navy:#0b1622;--navy-2:#0f3550;--cyan:#1fb6d9;--blue:#1663c7;--cyan-soft:#7fdcf0;--paper:#f4f8fb;
   --ui-bg:#070d14;--ui-text:#eef4f8;--ui-text-2:rgba(238,244,248,.7);--ui-text-3:rgba(238,244,248,.46);--ui-surface:rgba(255,255,255,.05);--ui-edge:rgba(255,255,255,.1);
   min-height:100vh;padding:24px 28px 40px;direction:rtl;color:var(--ui-text);color-scheme:dark;
-  font-family:"IBM Plex Sans Arabic","DM Sans",Arial,sans-serif;
+  font-family:var(--font-plex-arabic),var(--font-dm-sans),Arial,sans-serif;
   background:radial-gradient(70% 45% at 85% -10%,rgba(15,74,107,.75),transparent 65%),var(--ui-bg);
 }
 
@@ -53,7 +53,7 @@
 .no-bleed .card-trim{inset:0;width:100%;height:100%}
 .no-bleed .portrait-panel{top:0;right:0;height:100%;width:31mm}
 .no-bleed .card-front{overflow:hidden}
-.trim-size-label{position:absolute;left:0;right:0;bottom:-5mm;text-align:center;color:var(--ui-text-3);font:8px "DM Sans",Arial,sans-serif}
+.trim-size-label{position:absolute;left:0;right:0;bottom:-5mm;text-align:center;color:var(--ui-text-3);font:8px var(--font-dm-sans),Arial,sans-serif}
 .card-art{position:absolute;pointer-events:none;fill:none}
 
 /* ── Front: navy hero ── */
@@ -63,15 +63,15 @@
   clip-path:polygon(calc(-1 * var(--bleed)) calc(-1 * var(--bleed)),calc(100% + var(--bleed)) calc(-1 * var(--bleed)),calc(100% + var(--bleed)) calc(100% + var(--bleed)),calc(-1 * var(--bleed)) calc(100% + var(--bleed)))}
 .front-art{z-index:1;width:46mm;top:-14mm;left:-9mm;color:rgba(127,220,240,.22);transform:rotate(-14deg)}
 .front-copy{position:relative;z-index:2;height:100%;margin-right:31mm;min-width:0;padding:9mm 3.5mm 5mm 6mm;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;direction:rtl;text-align:right}
-.front-brand{position:absolute;top:4mm;left:5mm;display:flex;align-items:center;gap:1.4mm;direction:ltr;font:700 5.6pt "DM Sans",Arial,sans-serif;letter-spacing:.9px;color:#fff}
+.front-brand{position:absolute;top:4mm;left:5mm;display:flex;align-items:center;gap:1.4mm;direction:ltr;font:700 5.6pt var(--font-dm-sans),Arial,sans-serif;letter-spacing:.9px;color:#fff}
 .front-brand b{font-weight:700;color:rgba(255,255,255,.55)}
 .front-mark{width:4.6mm;height:4.6mm;flex:none;display:grid;place-items:center;border-radius:50%;background:#0b1622;color:var(--cyan);box-shadow:inset 0 0 0 .25mm rgba(31,182,217,.75)}
 .front-mark svg{width:2.8mm;height:2.8mm;stroke-width:2.4}
 .front-name-ar{font-size:17pt;line-height:1.22;font-weight:700;max-width:100%;overflow-wrap:anywhere;color:#fff}
-.front-name-en{margin-top:1.6mm;max-width:100%;overflow-wrap:anywhere;direction:ltr;font:500 7.5pt "DM Sans",Arial,sans-serif;color:rgba(255,255,255,.72)}
+.front-name-en{margin-top:1.6mm;max-width:100%;overflow-wrap:anywhere;direction:ltr;font:500 7.5pt var(--font-dm-sans),Arial,sans-serif;color:rgba(255,255,255,.72)}
 .front-specialty{margin-top:3mm;max-width:100%;display:inline-flex;align-items:center;gap:1.4mm;padding:1.1mm 2.6mm;border-radius:2.2mm;font-size:6.8pt;line-height:1.3;color:#fff;background:#173149;border:.25mm solid rgba(127,220,240,.45);overflow-wrap:anywhere}
 .front-specialty svg{flex:none;width:2.8mm;height:2.8mm;color:var(--cyan-soft);stroke-width:2.2}
-.front-edition{margin-top:2.6mm;font:700 5.4pt "DM Sans",Arial,sans-serif;letter-spacing:.7px;color:var(--cyan-soft)}
+.front-edition{margin-top:2.6mm;font:700 5.4pt var(--font-dm-sans),Arial,sans-serif;letter-spacing:.7px;color:var(--cyan-soft)}
 
 /* Portrait panel: photo fades into the navy like the bio hero */
 /* A mask (not a colour overlay) so the fade blends into the gradient behind it with no seam. */
@@ -92,11 +92,11 @@
 .back-qr-frame{position:relative;z-index:1;width:34mm;height:34mm;flex:none;display:grid;place-items:center;padding:0;border-radius:2.2mm;background:#ffffff;box-shadow:0 0 0 .35mm rgba(31,182,217,.55)}
 .back-qr-frame img{width:100%;height:100%;object-fit:contain;display:block;border-radius:2.2mm}
 .back-copy{position:relative;z-index:1;min-width:0;flex:1;height:100%;direction:rtl;text-align:right;display:flex;flex-direction:column;align-items:flex-start;justify-content:center}
-.back-kicker{display:flex;align-items:center;gap:1.4mm;direction:ltr;font:700 5.6pt "DM Sans",Arial,sans-serif;letter-spacing:.8px;color:#0b1622}
+.back-kicker{display:flex;align-items:center;gap:1.4mm;direction:ltr;font:700 5.6pt var(--font-dm-sans),Arial,sans-serif;letter-spacing:.8px;color:#0b1622}
 .back-cta{margin-top:2.6mm;max-width:100%;font-size:11pt;line-height:1.25;font-weight:700;color:#0b1622}
-.back-cta span{display:block;margin-top:.6mm;font:600 6pt "DM Sans",Arial,sans-serif;letter-spacing:.9px;color:#1663c7}
-.back-url{margin-top:2.6mm;max-width:100%;direction:ltr;text-align:left;overflow-wrap:anywhere;font:5.2pt "DM Sans",Arial,sans-serif;color:#41566a}
-.back-serial{margin-top:2.4mm;padding:.7mm 2mm;border-radius:999px;direction:ltr;font:600 6pt "DM Sans",Arial,sans-serif;letter-spacing:.5px;color:#0b6f93;background:#dcf2f9}
+.back-cta span{display:block;margin-top:.6mm;font:600 6pt var(--font-dm-sans),Arial,sans-serif;letter-spacing:.9px;color:#1663c7}
+.back-url{margin-top:2.6mm;max-width:100%;direction:ltr;text-align:left;overflow-wrap:anywhere;font:5.2pt var(--font-dm-sans),Arial,sans-serif;color:#41566a}
+.back-serial{margin-top:2.4mm;padding:.7mm 2mm;border-radius:999px;direction:ltr;font:600 6pt var(--font-dm-sans),Arial,sans-serif;letter-spacing:.5px;color:#0b6f93;background:#dcf2f9}
 
 /* ── Sheets ── */
 .single-proof .card-bleed{margin:0 auto}

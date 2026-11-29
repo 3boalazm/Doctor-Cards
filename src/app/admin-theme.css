@@ -24,7 +24,7 @@
   --a-green:#34c77b; --a-green-text:#8ff0bd; --a-amber:#f2b85b; --a-amber-text:#f7d394; --a-red:#ef6a5a; --a-red-text:#ffb3a8; --a-violet:#9d8cf2; --a-violet-text:#cbc2ff;
   color-scheme:dark;
   color:var(--a-text);
-  font-family:"IBM Plex Sans Arabic","DM Sans",system-ui,sans-serif;
+  font-family:var(--font-plex-arabic),var(--font-dm-sans),system-ui,sans-serif;
   background:
     radial-gradient(70% 45% at 85% -10%,rgba(15,74,107,.75),transparent 65%),
     radial-gradient(60% 40% at 0% 110%,rgba(31,182,217,.16),transparent 70%),
@@ -44,7 +44,7 @@ body:has(.app-shell),body:has(.login-screen){background:var(--a-bg)}
 .app-shell .brand{border-bottom-color:var(--a-edge)}
 .app-shell .brand-mark,.login-screen .brand-mark{color:var(--a-accent);background:var(--a-ink);border-radius:50%;box-shadow:inset 0 0 0 1px rgba(31,182,217,.4),0 10px 24px -12px rgba(31,182,217,.6)}
 .app-shell .brand-dot{background:var(--a-accent);border-color:var(--a-ink)}
-.app-shell .brand strong{color:var(--a-text);font-family:"DM Sans",sans-serif;letter-spacing:1.4px}
+.app-shell .brand strong{color:var(--a-text);font-family:var(--font-dm-sans),sans-serif;letter-spacing:1.4px}
 .app-shell .brand strong span{color:var(--a-text-3)}
 .app-shell .brand small{color:var(--a-text-3);font-size:11px}
 .app-shell .workspace{background:var(--a-surface);border-color:var(--a-edge);border-radius:16px}
@@ -111,7 +111,7 @@ body:has(.app-shell),body:has(.login-screen){background:var(--a-bg)}
 .app-shell .stat-icon.violet{color:var(--a-violet-text);background:rgba(157,140,242,.16)}
 .app-shell .stat-copy{flex:1;min-width:0}
 .app-shell .stat-copy>span{color:var(--a-text-2);font-size:12px}
-.app-shell .stat-copy>b{color:var(--a-text);font-size:30px;font-family:"DM Sans",sans-serif}
+.app-shell .stat-copy>b{color:var(--a-text);font-size:30px;font-family:var(--font-dm-sans),sans-serif}
 .app-shell .stat-copy small{color:var(--a-text-3);font-size:11px}
 .app-shell .stat-decoration{border-color:rgba(31,182,217,.16);width:110px;height:80px}
 
@@ -227,7 +227,7 @@ body:has(.app-shell),body:has(.login-screen){background:var(--a-bg)}
 .login-screen .login-art{width:520px;top:auto;bottom:-120px;inset-inline-start:auto;inset-inline-end:-140px;color:rgba(127,220,240,.1);transform:rotate(-10deg)}
 .login-screen .login-card{color:var(--a-text);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02)),rgba(12,21,32,.7);border:1px solid var(--a-edge);border-radius:30px;padding:38px 32px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),var(--a-glow),var(--a-shadow);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px)}
 .login-screen .login-card>.brand-mark{width:52px;height:52px}
-.login-screen .login-card h1{color:var(--a-text);font:600 24px "DM Sans",sans-serif}
+.login-screen .login-card h1{color:var(--a-text);font:600 24px var(--font-dm-sans),sans-serif}
 .login-screen .login-card>p{color:var(--a-text-2);font-size:13.5px}
 .login-screen .login-card form>label{color:var(--a-text-2);font-size:12.5px}
 .login-screen .login-card input{height:48px;color:var(--a-text);background:var(--a-input);border-color:var(--a-edge);border-radius:14px;font-size:14px;padding:0 14px}

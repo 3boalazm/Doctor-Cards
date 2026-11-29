@@ -1,0 +1,50 @@
+import { defineConfig, devices } from '@playwright/test';
+import { E2E } from './tests/e2e/support/env';
+
+/**
+ * Phase 6A browser E2E + accessibility. Runs the production build on localhost against an isolated store
+ * (a throwaway local PostgreSQL when E2E_DATABASE_URL is set — CI — otherwise a fresh JSON data directory).
+ * Never point it at Production or the Preview database.
+ */
+export default defineConfig({
+  testDir: 'tests/e2e',
+  fullyParallel: false,
+  workers: 1, // one shared server + a store reset before every test → deterministic order-independent tests
+  forbidOnly: Boolean(process.env.CI),
+  retries: 0,
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
+  outputDir: 'test-results/e2e',
+  use: {
+    baseURL: E2E.baseURL,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'off',
+    locale: 'ar-EG',
+    timezoneId: 'Africa/Cairo',
+    // Locally you can reuse an installed browser, e.g. E2E_BROWSER_CHANNEL=msedge; CI uses Playwright's Chromium.
+    ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
+  },
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } }],
+  webServer: {
+    command: 'node tests/e2e/support/server.mjs',
+    url: `${E2E.baseURL}/api/auth`,
+    reuseExistingServer: false,
+    timeout: 180_000,
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: {
+      PORT: String(E2E.port),
+      NODE_ENV: 'production',
+      AUTH_SECRET: E2E.authSecret,
+      ADMIN_PASSWORD: E2E.ownerPassword,
+      DATABASE_URL: E2E.databaseUrl,
+      POSTGRES_URL: '',
+      DC_DATA_DIR: E2E.dataDir,
+      VERCEL_ENV: '',
+      CRON_SECRET: '',
+      NEXT_TELEMETRY_DISABLED: '1',
+    },
+  },
+});
