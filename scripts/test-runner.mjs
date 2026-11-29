@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 
 const root = new URL('../', import.meta.url);
@@ -14,7 +15,9 @@ const run = (command, args, env = process.env) => new Promise((resolve, reject) 
 });
 const port = await reserve();
 const base = `http://127.0.0.1:${port}`;
-const env = { ...process.env, DATABASE_URL: '', POSTGRES_URL: '', PORT: String(port) };
+// A throwaway CRON_SECRET for this run only, so the bearer-authenticated cron path is tested end to end.
+const cronSecret = `test-${randomBytes(18).toString('hex')}`;
+const env = { ...process.env, DATABASE_URL: '', POSTGRES_URL: '', PORT: String(port), CRON_SECRET: cronSecret };
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let logs = '';
 server.stdout.on('data', (data) => { logs += data.toString(); });
@@ -28,12 +31,15 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 350));
   }
   if (!ready) throw new Error(`Next dev server did not become ready.\n${logs}`);
-  await run(process.execPath, ['scripts/smoke-test.mjs'], { ...env, TEST_BASE_URL: base });
+  await run(process.execPath, ['scripts/smoke-test.mjs'], { ...env, TEST_BASE_URL: base, TEST_CRON_SECRET: cronSecret });
   await run(process.execPath, ['scripts/print-layout-test.mjs'], env);
   await run(process.execPath, ['scripts/profile-test.mjs'], env);
   await run(process.execPath, ['scripts/portrait-test.mjs'], env);
   await run(process.execPath, ['scripts/admin-ui-test.mjs'], env);
   await run(process.execPath, ['scripts/profile-extras-test.mjs'], env);
+  await run(process.execPath, ['scripts/ops-hardening-test.mjs'], env);
+  await run(process.execPath, ['scripts/pg-store-test.mjs'], env);
+  await run(process.execPath, ['scripts/pg-concurrency-test.mjs'], env); // needs TEST_DATABASE_URL (CI); skips otherwise
 } finally {
   stop();
 }

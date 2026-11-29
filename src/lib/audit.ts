@@ -42,6 +42,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   ADMIN_ENABLED: 'إعادة تفعيل مستخدم إداري',
   EXPORT_CSV: 'تصدير CSV',
   RETENTION_RUN: 'تنظيف سجلات المسح',
+  RETENTION_DRY_RUN: 'فحص تجريبي لتنظيف سجلات المسح',
+  RETENTION_FAILED: 'فشل تنظيف سجلات المسح',
 };
 
 export function auditActor(actor: Actor) {
