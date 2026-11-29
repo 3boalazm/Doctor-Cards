@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getAdminCard, getCardForPrint, getPublicCard, getUnclaimedCard, setCardStatus, revokeCard, setDistributionStatus, setPrintStatus, setProfileStatus, updateCardDetails, listConsents } from '@/lib/store';
+import { getAdminCard, getCardForPrint, getPublicCardSnapshot, getUnclaimedCard, recordScan, setCardStatus, revokeCard, setDistributionStatus, setPrintStatus, setProfileStatus, updateCardDetails, listConsents, confirmPrintJob } from '@/lib/store';
 import { actorOf, getSession, verifySession } from '@/lib/auth';
 import { sanitizeCardInput } from '@/lib/card-input';
 
@@ -10,10 +10,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
   const { token } = await context.params;
   const mode = new URL(request.url).searchParams.get('mode');
   if (mode === 'print' || mode === 'admin' || mode === 'consents') {
-    if (!verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+    if (!await verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
     if (mode === 'print') {
       const card = await getCardForPrint(token);
-      if (!card) return NextResponse.json({ error: 'الكارت غير متاح.' }, { status: 404 });
+      if (!card) return NextResponse.json({ error: 'هذا الكارت غير مؤهل للطباعة — يجب أن يكون كارت تفعيل (غير مُفعّل) أو بروفايل منشور نشط.' }, { status: 404 });
       return NextResponse.json(card, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (mode === 'admin') {
@@ -26,15 +26,19 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     return NextResponse.json(await listConsents(card.id), { headers: { 'Cache-Control': 'no-store' } });
   }
   const unclaimed = await getUnclaimedCard(token);
-  if (unclaimed) return NextResponse.json({ state: 'UNCLAIMED', serial: unclaimed.serial, pinRequired: unclaimed.pinRequired }, { headers: { 'Cache-Control': 'no-store' } });
-  const card = await getPublicCard(token);
+  if (unclaimed) {
+    await recordScan(token);
+    return NextResponse.json({ state: 'UNCLAIMED', serial: unclaimed.serial, pinRequired: unclaimed.pinRequired }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+  const card = await getPublicCardSnapshot(token);
   if (!card) return NextResponse.json({ error: 'البروفايل غير متاح حاليًا.' }, { status: 404 });
+  await recordScan(token);
   const { doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras } = card;
   return NextResponse.json({ state: 'ACTIVE', doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras, portraitData: card.consentPhoto ? card.portraitData : null }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ token: string }> }) {
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
   const actor = actorOf(session);
   const { token } = await context.params;
@@ -59,6 +63,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ token
     if (!result) return NextResponse.json({ error: 'الكارت غير موجود أو ملغى.' }, { status: 404 });
     if (!result.ok) return NextResponse.json({ error: 'يلزم الموافقة على نشر بيانات البروفايل قبل النشر.' }, { status: 400 });
     return NextResponse.json({ profileStatus: result.card.profileStatus });
+  }
+  if (body.action === 'confirm-printed') {
+    const tokens: string[] = Array.isArray(body?.cardTokens) ? body.cardTokens.filter((v: unknown): v is string => typeof v === 'string').slice(0, 250) : [token];
+    const result = await confirmPrintJob(tokens, actor);
+    return NextResponse.json(result, { status: 200 });
   }
   if (body.action === 'set-print-status') {
     const desired = body.printStatus === 'PRINTED' ? 'PRINTED' : body.printStatus === 'READY_FOR_PRINT' ? 'READY_FOR_PRINT' : 'NOT_PRINTED';

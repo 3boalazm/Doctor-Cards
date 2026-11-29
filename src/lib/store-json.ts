@@ -45,7 +45,7 @@ export type DoctorCard = {
 export type ListedCard = Omit<DoctorCard, 'portraitData'> & { portraitData: null; hasPortrait: boolean; scans: number };
 export type StoredAdmin = { id: string; username: string; displayName: string; role: 'OWNER' | 'OPERATOR'; passwordHash: string; createdAt: string; disabledAt: string | null };
 export type AdminSummary = Omit<StoredAdmin, 'passwordHash'>;
-export type PrintJob = { id: string; at: string; actorId: string | null; actorName: string; sheet: string; bleed: boolean; cropMarks: boolean; note: string; cardTokens: string[] };
+export type PrintJob = { id: string; at: string; actorId: string | null; actorName: string; sheet: string; bleed: boolean; cropMarks: boolean; note: string; cardTokens: string[]; status: 'PRINT_INITIATED' | 'PRINTED' };
 export type MonthlyScans = { month: string; count: number };
 export type AnalyticsSummary = {
   totalCards: number; unclaimedCards: number; activeCards: number; suspendedCards: number; revokedCards: number;
@@ -202,12 +202,20 @@ export async function regenerateClaimPin(token: string, actor: Actor) {
   });
 }
 export async function getUnclaimedCard(token: string) {
+  // Read-only: scan accounting lives in recordScan(), called once by the public API route.
+  const store = await readStore();
+  const card = store.cards.find((item) => item.token === token && item.status === 'UNCLAIMED');
+  return card ? { serial: card.serial, pinRequired: Boolean(card.claimPin) } : null;
+}
+/** Records exactly one scan (monthly aggregate + raw event with 60-day retention). */
+export async function recordScan(token: string) {
   return mutate((store) => {
-    const card = store.cards.find((item) => item.token === token && item.status === 'UNCLAIMED');
-    if (!card) return null;
+    const card = store.cards.find((item) => item.token === token);
+    if (!card) return false;
     const now = new Date(); const month = now.toISOString().slice(0, 7); const key = `${card.id}:${month}`;
-    store.monthly[key] = (store.monthly[key] ?? 0) + 1; store.scans.push({ cardId: card.id, at: now.toISOString() }); pruneEvents(store, now.getTime());
-    return { serial: card.serial, pinRequired: Boolean(card.claimPin) };
+    store.monthly[key] = (store.monthly[key] ?? 0) + 1;
+    store.scans.push({ cardId: card.id, at: now.toISOString() }); pruneEvents(store, now.getTime());
+    return true;
   });
 }
 type ClaimInput = Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'consentPhoto'>;
@@ -309,11 +317,15 @@ export async function updateCard(token: string, patch: Partial<Pick<DoctorCard, 
   });
 }
 export async function getCardForPrint(token: string) {
-  // Print proof is an admin tool (route enforces the session). It works for DRAFT and
-  // UNPUBLISHED cards so artwork can be reviewed before publishing, and for UNCLAIMED
-  // blanks so the activation PIN can be rendered on the physical card.
+  // Production print only: a card is printable when it is an UNCLAIMED blank headed for
+  // activation (QR must land on the claim page) or an ACTIVE card whose profile is
+  // PUBLISHED (QR lands on a live page). Suspended/unpublished/draft profiles are
+  // refused — their QR would lead to a dead page.
   const store = await readStore(); const card = store.cards.find((item) => item.token === token);
-  if (!card || card.status === 'REVOKED') return null;
+  if (!card) return null;
+  if (card.status === 'REVOKED') return null;
+  const printable = card.status === 'UNCLAIMED' || (card.status === 'ACTIVE' && card.profileStatus === 'PUBLISHED');
+  if (!printable) return null;
   const { doctorNameAr, doctorNameEn, specialty, serial, token: qrToken, edition, portraitData, status } = card;
   return { doctorNameAr, doctorNameEn, specialty, serial, token: qrToken, edition, status, profileStatus: card.profileStatus, portraitData: card.consentPhoto ? portraitData : null, claimPin: card.status === 'UNCLAIMED' ? decryptClaimPin(card.claimPin) : null };
 }
@@ -321,16 +333,6 @@ export async function getPublicCardSnapshot(token: string) {
   const store = await readStore();
   const card = store.cards.find((item) => item.token === token);
   return card && card.status === 'ACTIVE' && card.consentProfile && card.profileStatus === 'PUBLISHED' ? publicCard(card) : null;
-}
-export async function getPublicCard(token: string) {
-  return mutate((store) => {
-    const card = store.cards.find((item) => item.token === token);
-    if (!card || card.status !== 'ACTIVE' || !card.consentProfile || card.profileStatus !== 'PUBLISHED') return null;
-    const now = new Date(); const month = now.toISOString().slice(0, 7); const key = `${card.id}:${month}`;
-    store.monthly[key] = (store.monthly[key] ?? 0) + 1;
-    store.scans.push({ cardId: card.id, at: now.toISOString() }); pruneEvents(store, now.getTime());
-    return publicCard(card);
-  });
 }
 
 // ---------- admins ----------
@@ -401,18 +403,43 @@ export async function recordAudit(action: string, actor: Actor, details: string,
 /** Records a print job and marks the listed cards as PRINTED. */
 export async function recordPrintJob(input: { cardTokens: string[]; sheet: string; bleed: boolean; cropMarks: boolean; note: string }, actor: Actor) {
   return mutate((store) => {
-    const job: PrintJob = { id: randomUUID(), at: new Date().toISOString(), actorId: actor?.id ?? null, actorName: actor?.name ?? 'النظام', sheet: input.sheet, bleed: input.bleed, cropMarks: input.cropMarks, note: input.note.slice(0, 200), cardTokens: input.cardTokens };
+    const job: PrintJob = { id: randomUUID(), at: new Date().toISOString(), actorId: actor?.id ?? null, actorName: actor?.name ?? 'النظام', sheet: input.sheet, bleed: input.bleed, cropMarks: input.cropMarks, note: input.note.slice(0, 200), cardTokens: input.cardTokens, status: 'PRINT_INITIATED' };
     store.printJobs.push(job);
     const marked: string[] = [];
     for (const token of input.cardTokens) {
       const card = store.cards.find((item) => item.token === token);
       if (!card) continue;
+      card.printStatus = 'READY_FOR_PRINT';
+      marked.push(card.serial);
+    }
+    auditEntry(store, 'PRINT_JOB', actor, null, `تسجيل بدء طباعة (${job.sheet}) لعدد ${marked.length} كارت: ${marked.join(', ')} — بانتظار تأكيد اكتمال الطباعة`);
+    return job;
+  });
+}
+/** Admin confirmation that a print run physically completed — flips cards to PRINTED and the latest matching PRINT_INITIATED jobs to PRINTED. */
+export async function confirmPrintJob(cardTokens: string[], actor: Actor) {
+  return mutate((store) => {
+    const now = new Date().toISOString();
+    const wanted = new Set(cardTokens);
+    const marked: string[] = [];
+    const skipped: string[] = [];
+    for (const card of store.cards) {
+      if (!wanted.has(card.token)) continue;
+      if (card.printStatus !== 'READY_FOR_PRINT') { skipped.push(card.serial); continue; }
       card.printStatus = 'PRINTED';
       marked.push(card.serial);
     }
-    auditEntry(store, 'PRINT_JOB', actor, null, `تسجيل طباعة (${job.sheet}) لعدد ${marked.length} كارت: ${marked.join(', ')}`);
-    return job;
+    const jobs = store.printJobs.filter((job) => job.status === 'PRINT_INITIATED' && job.cardTokens.length > 0 && job.cardTokens.every((token) => wanted.has(token)));
+    for (const job of jobs) job.status = 'PRINTED';
+    auditEntry(store, 'PRINT_CONFIRMED', actor, null, `تأكيد اكتمال الطباعة لـ ${marked.length} كارت (${marked.join(', ')})${skipped.length ? ` — تجاهل ${skipped.length} كارت ليست جاهزة للطباعة` : ''} — وظائف الطباعة المغلقة: ${jobs.length} — ${now}`);
+    return { marked: marked.length, jobsClosed: jobs.length, skipped: skipped.length };
   });
+}
+/** True when the admin account exists and is not disabled. Used to invalidate sessions of disabled admins on every request. */
+export async function isAdminActive(id: string) {
+  const store = await readStore();
+  const admin = store.admins.find((item) => item.id === id);
+  return Boolean(admin && !admin.disabledAt);
 }
 /** CSV bulk import: every row becomes a DRAFT card with no consent attestation. */
 export async function importCards(rows: { doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string; clinicAddress: string; website: string; mapsUrl: string; bio: string }[], actor: Actor) {

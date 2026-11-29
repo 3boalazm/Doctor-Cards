@@ -21,6 +21,10 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
   const [cropMarks, setCropMarks] = useState(true);
   const [sheet, setSheet] = useState<SheetSize>('single');
   const [origin, setOrigin] = useState('');
+  const [printError, setPrintError] = useState('');
+  const [postPrint, setPostPrint] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [printConfirmed, setPrintConfirmed] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -42,10 +46,35 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
 
   const count = sheet === 'a4' ? SHEET_LAYOUTS.A4.cardsPerSheet : sheet === 'a5' ? SHEET_LAYOUTS.A5.cardsPerSheet : 1;
   const recordAndPrint = async () => {
+    setPrintError('');
+    setPostPrint(false);
+    setPrintConfirmed(false);
     try {
-      await fetch('/api/print-jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cardTokens: [card.token], sheet, bleed, cropMarks, note: 'Print proof approved from /print' }) });
-    } catch { /* printing still proceeds; the job is recorded best-effort */ }
+      const response = await fetch('/api/print-jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cardTokens: [card.token], sheet, bleed, cropMarks, note: 'Print proof approved from /print' }) });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string } | null;
+        setPrintError(body?.error || 'تعذر تسجيل طلب الطباعة — لم تُفتح نافذة الطباعة. حاول مرة أخرى.');
+        return;
+      }
+    } catch {
+      setPrintError('تعذر الاتصال بالسيرفر لتسجيل طلب الطباعة — لم تُفتح نافذة الطباعة.');
+      return;
+    }
     window.print();
+    setPostPrint(true); // ask for the completion confirmation — the card is NOT marked PRINTED yet
+  };
+  const confirmPrinted = async () => {
+    setConfirming(true);
+    setPrintError('');
+    try {
+      const response = await fetch(`/api/cards/${card.token}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'confirm-printed', cardTokens: [card.token] }) });
+      if (!response.ok) throw new Error('confirm failed');
+      setPrintConfirmed(true);
+    } catch {
+      setPrintError('تعذر تأكيد الطباعة — الكارت لسه في حالة READY_FOR_PRINT. حاول مرة أخرى.');
+    } finally {
+      setConfirming(false);
+    }
   };
   const noBleed = bleed ? '' : 'no-bleed';
   const crop = cropMarks ? <CropMarks bleed={bleed}/> : null;
@@ -57,6 +86,9 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
       <label className="check-control"><input type="checkbox" checked={cropMarks} onChange={(e) => setCropMarks(e.target.checked)}/> علامات قص</label>
       <button className="print-action" onClick={() => void recordAndPrint()}><Printer size={16}/> طباعة / حفظ PDF</button>
     </header>
+    {printError && <div className="proof-notice" role="alert" style={{ borderInlineStart: '3px solid #c0392b' }}>{printError}</div>}
+    {postPrint && !printConfirmed && <div className="proof-notice print-confirm-bar" role="status"><span>الطباعة فتحت — هل اكتملت فعليًا على الورق؟ الكارت هيفضل «جاهز للطباعة» لحد ما تأكد.</span><span style={{ display: 'inline-flex', gap: 8 }}><button className="print-action" disabled={confirming} onClick={() => void confirmPrinted()}>{confirming ? 'جارٍ التأكيد...' : 'نعم، ثبت الطباعة'}</button><button className="secondary-button" onClick={() => setPostPrint(false)}>لا — هلغي وأكمل لاحقًا</button></span></div>}
+    {printConfirmed && <div className="proof-notice print-confirm-bar" role="status"><span>تم تأكيد الطباعة — الكارت مسجل الآن كـ PRINTED في سجل النشاط.</span></div>}
     <section className="proof-heading"><h1>معاينة الطباعة · {card.serial}</h1><p>المقاس النهائي {TRIM_LABEL} مم. اختر ورقة الطباعة ثم راجع إثبات الطباعة.</p></section>
     <div className="proof-notice"><ShieldCheck size={15} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }}/> إثبات بصري أولي؛ راجع معايرة المطبعة واتجاه الوجهين قبل اعتماد الإنتاج.</div>
     {sheet === 'single' ? <section className="proof-sides">

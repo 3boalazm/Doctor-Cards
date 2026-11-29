@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { countAdmins, createAdmin, recordAdminLogin, verifyAdminCredentials, type AdminSummary } from './store';
+import { countAdmins, createAdmin, isAdminActive, recordAdminLogin, verifyAdminCredentials, type AdminSummary } from './store';
 import type { Actor } from './consent';
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -42,13 +42,15 @@ export function parseSession(request: Request): (Session & { exp: number }) | nu
   } catch { return null; }
 }
 
-/** Backwards-compatible boolean check used across route guards. */
-export function verifySession(request: Request) { return Boolean(parseSession(request)); }
+/** Boolean check used across route guards. Verifies the admin account is still active, not just the token signature/expiry. */
+export async function verifySession(request: Request) { return Boolean(await getSession(request)); }
 
-/** Full identity for audit logging and role checks. */
-export function getSession(request: Request): Session | null {
+/** Full identity for audit logging and role checks. Re-validates the account against the store on every call so disabled/deleted admins lose access immediately, not after the 12h token expiry. */
+export async function getSession(request: Request): Promise<Session | null> {
   const parsed = parseSession(request);
-  return parsed ? { id: parsed.id, name: parsed.name, username: parsed.username, role: parsed.role } : null;
+  if (!parsed) return null;
+  if (!(await isAdminActive(parsed.id).catch(() => false))) return null;
+  return { id: parsed.id, name: parsed.name, username: parsed.username, role: parsed.role };
 }
 
 export const actorOf = (session: Session): Actor => ({ id: session.id, name: session.name, role: session.role });

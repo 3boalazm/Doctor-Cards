@@ -4,7 +4,7 @@ import { createBlankCards } from '@/lib/store';
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
   const body = await request.json().catch(() => null);
   const count = Number(body?.count);

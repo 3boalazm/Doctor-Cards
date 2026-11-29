@@ -5,7 +5,7 @@ export const runtime = 'nodejs';
 
 /** Admin-only: regenerate the activation PIN of an UNCLAIMED card. Returned exactly once. */
 export async function POST(request: Request, context: { params: Promise<{ token: string }> }) {
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
   const { token } = await context.params;
   const result = await regenerateClaimPin(token, actorOf(session));

@@ -56,7 +56,7 @@ const safeUrl = (value: string) => { if (!value.trim()) return ''; try { const u
  * with no consent attestation — an admin must review, record consent, and publish each card.
  */
 export async function POST(request: Request) {
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
   const body = await request.json().catch(() => null);
   const csv = typeof body?.csv === 'string' ? body.csv : '';

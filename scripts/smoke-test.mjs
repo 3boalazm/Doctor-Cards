@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 const base = process.env.TEST_BASE_URL || 'http://localhost:3000';
 const createdTokens = [];
+const testAdminUsernames = [];
 const adminPassword = process.env.ADMIN_PASSWORD || 'doctorcards-preview-only';
 try {
   const login = await fetch(`${base}/api/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: adminPassword }) });
@@ -94,6 +95,40 @@ try {
   const duplicateClaim = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...claimData, claimPin: blank.claimPin }) });
   assert.equal(duplicateClaim.status, 409, 'a card must not be claimed twice');
 
+  // --- Print lifecycle: eligibility gate + two-step confirmation ---
+  const printDraftDenied = await fetch(`${base}/api/cards/${draftCard.token}?mode=print`, { headers: { cookie } });
+  assert.equal(printDraftDenied.status, 404, 'an unpublished draft must not reach production print');
+  const printDraftResponse = await printDraftDenied.json();
+  assert.match(printDraftResponse.error, /غير مؤهل/);
+  const recordPrint = await fetch(`${base}/api/print-jobs`, { method: 'POST', headers, body: JSON.stringify({ cardTokens: [card.token], sheet: 'A4', bleed: true, cropMarks: true }) });
+  assert.equal(recordPrint.status, 201);
+  const printJobBody = await recordPrint.json();
+  assert.equal(printJobBody.status, 'PRINT_INITIATED', 'a print run starts as PRINT_INITIATED, not PRINTED');
+  const afterRecord = await fetch(`${base}/api/cards/${card.token}?mode=admin`, { headers: { cookie } });
+  assert.equal((await afterRecord.json()).printStatus, 'READY_FOR_PRINT', 'recording a print run must not mark the card PRINTED');
+  const confirmPrint = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'confirm-printed', cardTokens: [card.token] }) });
+  assert.equal(confirmPrint.status, 200);
+  const afterConfirm = await fetch(`${base}/api/cards/${card.token}?mode=admin`, { headers: { cookie } });
+  assert.equal((await afterConfirm.json()).printStatus, 'PRINTED', 'only the explicit admin confirmation marks the card PRINTED');
+
+  // --- Session invalidation: a disabled admin loses access immediately ---
+  const operatorUsername = `harden${Date.now().toString(36)}`;
+  testAdminUsernames.push(operatorUsername);
+  const createOperator = await fetch(`${base}/api/admins`, { method: 'POST', headers, body: JSON.stringify({ username: operatorUsername, displayName: 'اختبار التشديد', password: 'hardening-pass-123', role: 'OPERATOR' }) });
+  assert.equal(createOperator.status, 201);
+  const operator = await createOperator.json();
+  const operatorLogin = await fetch(`${base}/api/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: operatorUsername, password: 'hardening-pass-123' }) });
+  assert.equal(operatorLogin.status, 200);
+  const operatorCookie = operatorLogin.headers.get('set-cookie')?.split(';')[0];
+  const operatorBefore = await fetch(`${base}/api/cards`, { headers: { cookie: operatorCookie } });
+  assert.equal(operatorBefore.status, 200);
+  const disableOperator = await fetch(`${base}/api/admins`, { method: 'PATCH', headers, body: JSON.stringify({ id: operator.id, disabled: true }) });
+  assert.equal(disableOperator.status, 200);
+  const operatorAfter = await fetch(`${base}/api/cards`, { headers: { cookie: operatorCookie } });
+  assert.equal(operatorAfter.status, 401, 'a disabled admin session must stop working immediately');
+  const enableOperator = await fetch(`${base}/api/admins`, { method: 'PATCH', headers, body: JSON.stringify({ id: operator.id, disabled: false }) });
+  assert.equal(enableOperator.status, 200);
+
   // --- Revoke is terminal ---
   const revoke = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'revoke' }) });
   assert.equal(revoke.status, 200);
@@ -103,7 +138,7 @@ try {
   assert.equal(revive.status, 409, 'a revoked card must not be reactivated');
 
   // --- Audit, analytics, retention endpoints ---
-  const audit = await fetch(`${base}/api/audit?limit=20`, { headers: { cookie } });
+  const audit = await fetch(`${base}/api/audit?limit=200`, { headers: { cookie } });
   assert.equal(audit.status, 200);
   const auditEntries = await audit.json();
   assert.ok(auditEntries.some((entry) => entry.action === 'CARD_CREATED'), 'audit log must record card creation');
@@ -124,6 +159,7 @@ try {
     try {
       const file = new URL('../.data/store.json', import.meta.url);
       const store = JSON.parse(await readFile(file, 'utf8'));
+      store.admins = (store.admins ?? []).filter((item) => !testAdminUsernames.includes(item.username));
       const removed = store.cards.filter((item) => createdTokens.includes(item.token)).map((item) => item.id);
       store.cards = store.cards.filter((item) => !createdTokens.includes(item.token));
       store.scans = store.scans.filter((event) => !removed.includes(event.cardId));

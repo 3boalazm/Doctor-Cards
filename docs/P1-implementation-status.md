@@ -1,6 +1,6 @@
 # P1 Implementation Status
 
-**Current milestone:** Audit remediation applied — see [audit-remediation.md](./audit-remediation.md) for the item-by-item status.
+**Current milestone:** Audit remediation + post-merge security hardening applied — see [audit-remediation.md](./audit-remediation.md) for the item-by-item status.
 **Production readiness:** Code-level P0 gaps from the audit are closed on this branch (activation PIN claim, durable consent evidence, individual admin accounts with roles and a full activity log, profile/print/card lifecycle separation, terminal revoke, scheduled scan retention via Vercel cron, audited print jobs, honest admin environment banner). Production issuance is still **not** approved until the operational checklist in the remediation doc is executed (managed Postgres backups + restore drill, cron verification, physical print proof approval, consent wording review).
 
 ### What this branch adds (summary)

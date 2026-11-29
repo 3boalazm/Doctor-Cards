@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 
 /** Operational readiness snapshot for the admin UI banner. Admin-only to avoid leaking infrastructure details. */
 export async function GET(request: Request) {
-  if (!verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+  if (!await verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
   return NextResponse.json({
     persistence: usingPostgres ? 'postgres' : 'local-json',
     nodeEnv: process.env.NODE_ENV ?? 'development',
