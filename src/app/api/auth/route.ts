@@ -5,7 +5,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  const session = getSession(request);
+  const session = await getSession(request);
   return NextResponse.json({ authenticated: Boolean(session), configured: authConfigured(), admin: session ? { name: session.name, username: session.username, role: session.role } : null }, { headers: { 'Cache-Control': 'no-store' } });
 }
 export async function POST(request: Request) {

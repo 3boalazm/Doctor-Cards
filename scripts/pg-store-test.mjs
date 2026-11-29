@@ -13,22 +13,24 @@ const b = await store.createCard({ ...base, doctorNameAr: 'ب', edition: 'LIMITE
 assert.equal(a.serial, 'AZM-S001'); assert.equal(b.serial, 'AZM-L002');
 assert.equal(a.profileStatus, 'PUBLISHED');
 assert.match(a.token, /^[A-Za-z0-9_-]{32}$/);
-assert.equal((await store.getPublicCard(a.token)).doctorNameAr, 'أ');
+assert.equal((await store.getPublicCardSnapshot(a.token)).doctorNameAr, 'أ');
 assert.equal((await store.getCardForPrint(a.token)).portraitData, portrait, 'consented portrait is available to the admin print service');
-await store.getPublicCard(a.token);
+await store.recordScan(a.token);
+assert.equal((await store.listCards()).find((c) => c.id === a.id).scans, 1);
+await store.recordScan(a.token);
 assert.equal((await store.listCards()).find((c) => c.id === a.id).scans, 2);
 assert.ok((await store.listCards()).find((c) => c.id === a.id).hasPortrait, 'list strips portrait bytes but keeps the flag');
 assert.equal((await store.listCards()).find((c) => c.id === a.id).portraitData, null, 'list must not return portrait bytes');
 
 // --- lifecycle: suspend, then withdraw consent => auto-unpublish ---
 assert.equal((await store.setCardStatus(a.token, 'SUSPENDED', null)).status, 'SUSPENDED');
-assert.equal(await store.getPublicCard(a.token), null);
-assert.equal(await store.getCardForPrint(a.token) !== null, true, 'print proof is an admin tool and still works while suspended');
+assert.equal(await store.getPublicCardSnapshot(a.token), null);
+assert.equal(await store.getCardForPrint(a.token), null, 'suspended cards must not reach production print');
 await store.setCardStatus(a.token, 'ACTIVE', null);
 const beforeUnpublish = await store.updateCardDetails(a.token, { consentProfile: false }, null);
 assert.equal(beforeUnpublish.ok, true);
 if (beforeUnpublish.ok) assert.equal(beforeUnpublish.card.profileStatus, 'UNPUBLISHED', 'withdrawing profile consent must auto-unpublish');
-assert.equal(await store.getPublicCard(a.token), null);
+assert.equal(await store.getPublicCardSnapshot(a.token), null);
 const republish = await store.setProfileStatus(a.token, 'PUBLISHED', null);
 assert.equal(republish.ok, false, 'publish must require consent');
 await store.updateCardDetails(a.token, { consentProfile: true }, null);
@@ -58,15 +60,29 @@ assert.equal((await store.setDistributionStatus(b.token, 'NOT_DISTRIBUTED', null
 const blanks = await store.createBlankCards(3, null);
 assert.equal(blanks.length, 3); assert.ok(blanks.every((card) => card.status === 'UNCLAIMED' && !card.doctorNameAr && /^\d{6}$/.test(card.claimPin)));
 const unclaimed = await store.getUnclaimedCard(blanks[0].token); assert.equal(unclaimed.serial, blanks[0].serial);
+// read paths must NEVER count a scan
+const before = (await store.getAnalytics()).totalScans;
+await store.getUnclaimedCard(blanks[0].token);
+await store.getPublicCardSnapshot(a.token);
+assert.equal((await store.getAnalytics()).totalScans, before, 'reads must not increment scans');
 assert.equal((await store.getCardForPrint(blanks[0].token)).claimPin, blanks[0].claimPin, 'admin print proof renders the activation PIN for unclaimed cards');
 const claim = { doctorNameAr: 'تفعيل', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, consentPhoto: false, extras: undefined };
-const wrongPin = await store.claimUnclaimedCard(blanks[0].token, claim, '000000');
+const wrong = blanks[0].claimPin === '000000' ? '111111' : '000000';
+const wrongPin = await store.claimUnclaimedCard(blanks[0].token, claim, wrong);
 assert.equal(wrongPin.ok, false);
 const claimed = await store.claimUnclaimedCard(blanks[0].token, claim, blanks[0].claimPin);
 assert.equal(claimed.ok, true);
 assert.equal((await store.getUnclaimedCard(blanks[0].token)), null);
 const reclaim = await store.claimUnclaimedCard(blanks[0].token, claim, blanks[0].claimPin);
 assert.equal(reclaim.ok, false, 'claim must be one-time');
+// concurrent wrong-PIN attempts are counted atomically: after >=8 attempts the card locks
+const burst = blanks[2].claimPin === '000000' ? '111111' : '000000';
+const burstResults = await Promise.all(Array.from({ length: 10 }, () => store.claimUnclaimedCard(blanks[2].token, claim, burst)));
+assert.ok(burstResults.some((r) => !r.ok));
+const lockedAttempt = await store.claimUnclaimedCard(blanks[2].token, claim, blanks[2].claimPin);
+assert.equal(lockedAttempt.ok, false, 'locked card must refuse even the correct PIN');
+assert.equal(lockedAttempt.reason, 'locked');
+
 const claimAudit = await store.listAudit(20);
 assert.ok(claimAudit.some((entry) => entry.action === 'CARD_CLAIMED'), 'claim must be audited');
 const claimConsents = await store.listConsents(blanks[0].id);
@@ -75,6 +91,11 @@ assert.ok(claimConsents.some((event) => event.source === 'doctor-claim' && event
 // --- print jobs are recorded and mark cards PRINTED ---
 const job = await store.recordPrintJob({ cardTokens: [blanks[1].token], sheet: 'A4', bleed: true, cropMarks: true, note: 'test run' }, null);
 assert.equal(job.sheet, 'A4');
+assert.equal(job.status, 'PRINT_INITIATED');
+assert.equal((await store.getAdminCard(blanks[1].token)).printStatus, 'READY_FOR_PRINT');
+const confirm = await store.confirmPrintJob([blanks[1].token], null);
+assert.equal(confirm.marked, 1);
+assert.equal(confirm.jobsClosed, 1);
 assert.equal((await store.getAdminCard(blanks[1].token)).printStatus, 'PRINTED');
 
 // --- extended profile sections round-trip through jsonb ---
@@ -103,7 +124,9 @@ assert.equal(ops.role, 'OPERATOR');
 const disableOps = await store.setAdminDisabled(ops.id, true, null);
 assert.equal(disableOps.ok, true);
 assert.equal(await store.verifyAdminCredentials('ops1', 'password-abcdef'), null, 'disabled admin cannot sign in');
+assert.equal(await store.isAdminActive(ops.id), false, 'disabled admin must be reported inactive (session invalidation)');
 const owner = admins.find((item) => item.username === 'admin');
+assert.equal(await store.isAdminActive(owner.id), true);
 const lastOwner = await store.setAdminDisabled(owner.id, true, null);
 assert.equal(lastOwner.ok, false, 'the last active owner must not be disabled');
 
@@ -115,6 +138,7 @@ assert.ok(Array.isArray(analytics.monthly) && Array.isArray(analytics.topCards))
 const audit = await store.listAudit(50);
 assert.ok(audit.some((entry) => entry.action === 'BLANK_CARDS_CREATED'));
 assert.ok(audit.some((entry) => entry.action === 'PRINT_JOB'));
+assert.ok(audit.some((entry) => entry.action === 'PRINT_CONFIRMED'));
 assert.ok(audit.some((entry) => entry.action === 'CARDS_IMPORTED'));
 assert.ok(!('passwordHash' in (await store.listAdmins())[0]), 'admin summaries must not leak password hashes');
 await store.cleanupExpiredScans();

@@ -15,7 +15,7 @@ async function handler(request: Request) {
   const cronSecret = process.env.CRON_SECRET;
   const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   const viaCron = Boolean(cronSecret) && bearer === cronSecret;
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!viaCron && !session) return NextResponse.json({ error: 'غير مصرح.' }, { status: 401 });
   const started = Date.now();
   await cleanupExpiredScans();

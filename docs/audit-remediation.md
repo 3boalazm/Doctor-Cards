@@ -16,6 +16,22 @@ Baseline before this branch: live MVP with admin QR/card management, public prof
 | 6 | **Production readiness: Postgres proof, backups, preview/prod separation** | **Ops + partial Done** | `/api/status` reports `persistence: postgres\|local-json`, `nodeEnv`, `cronConfigured` — shown as the topbar environment chip and the banner. List API no longer ships portrait bytes (hasPortrait flag instead). **Ops checklist below.** Not verifiable from inside the repo: actual managed Postgres, backup/restore drill, preview/prod credential split. |
 | 7 | **Physical print validation (trim, bleed, duplex, color, QR readability)** | **Ops** | Print sheet/bleed/crop-mark math remains as before (tested). Now also: print runs are audited and mark cards PRINTED; the proof shows activation PINs for blanks. **Ops:** approve a physical proof with the chosen supplier before any production run — see checklist below. |
 
+## Post-merge hardening (review findings after PR #4)
+
+Verified on a production build (port 3100, synthetic data, then discarded). All items below are implemented and test-covered.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| Disabled admin kept a valid session for up to 12h | High | Session verification now re-checks the account against the store on every request (`isAdminActive`). A disabled or missing admin is denied immediately — verified live (200 → disable → 401). Covered in `npm test` (smoke) and `pg-store-test`. |
+| PIN lockout read-modify-write race | High | Claim failure increment + conditional 15-minute lockout now happen in a single atomic `UPDATE ... CASE WHEN ... RETURNING` in PostgreSQL. PG test fires a 10-way concurrent wrong-PIN burst and asserts the card locks (correct PIN then refused). |
+| Print marked PRINTED before the print dialog | Medium | Print runs now create a `PRINT_INITIATED` job and set the card to `READY_FOR_PRINT`. `PRINTED` requires a separate explicit admin confirmation (print page asks after `window.print()`, or `PATCH action=confirm-printed`), which also closes the initiating job. Confirmation only applies to cards currently `READY_FOR_PRINT` — arbitrary cards are skipped. `dc_print_jobs.status` column added (idempotent migration). |
+| Scan counter inflated by page renders | Medium | `getUnclaimedCard()` is now read-only; scan accounting happens exactly once per public API request via `recordScan()`. `generateMetadata()` and page renders record nothing. Verified live: server render of `/c/<token>` = 0 scans; each API fetch = +1. |
+| CSV formula injection | Medium | Export cells whose text begins (after whitespace) with `=`, `+`, `-`, `@` are prefixed with an apostrophe. Verified with a `=CMD()` doctor name in export. |
+| Production print reachable for suspended / unpublished / draft cards | — | `getCardForPrint()` now only returns UNCLAIMED blanks (activation PIN on the card) or ACTIVE cards with a PUBLISHED profile. Suspended, draft, unpublished and revoked cards are refused (404, Arabic explanation in the admin UI). Verified live for suspended and revoked. |
+| Print job sheet casing mismatch (`A4` vs `a4`) | — | `/api/print-jobs` normalizes case. |
+
+Notes on what this does **not** change: server-side pagination is still client-side over the full list (acceptable at current data volumes; tracked as follow-up), and in-memory login throttling is still per-instance (use Vercel Firewall / WAF for production).
+
 ## P1 — تحسين تجربة التشغيل
 
 | # | Audit item | Status | What changed |
@@ -62,7 +78,7 @@ Batch mixed-card imposition, template management/versioning, multi-branch clinic
 ## Known limitations stated honestly
 
 - No SMS/OTP delivery — the activation PIN travels with the physical card; leakage of an undelivered card's PIN is mitigated by handing it over sealed or regenerating before handover.
-- Scan analytics remain request counts (anyone opening the QR), not unique humans; no conversion/booking attribution yet.
+- Scan analytics remain request counts (anyone opening the QR), not unique humans; no conversion/booking attribution yet. Counting is single-point via the public API route (page renders record nothing).
 - `dc_audit` writes are sequential, not transactional with the business mutation (a crash between the two can lose the audit line); closing that needs an explicit transaction boundary in the store layer.
 - JSON dev adapter is not for production; it exists so `npm run dev` and the test-suite need no database.
-- In-memory login throttle resets on deploy/restart; DB lockout exists only for card claims.
+- In-memory login throttle resets on deploy/restart; DB lockout exists for card claims, and admin sessions of disabled accounts are invalidated immediately (re-checked per request) — but the throttle itself is per-instance.

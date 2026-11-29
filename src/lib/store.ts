@@ -21,7 +21,7 @@ export const setProfileStatus = (...a: Parameters<typeof json.setProfileStatus>)
 export const setPrintStatus = (...a: Parameters<typeof json.setPrintStatus>) => impl.setPrintStatus(...a);
 export const setDistributionStatus = (...a: Parameters<typeof json.setDistributionStatus>) => impl.setDistributionStatus(...a);
 export const getCardForPrint = (...a: Parameters<typeof json.getCardForPrint>) => impl.getCardForPrint(...a);
-export const getPublicCard = (...a: Parameters<typeof json.getPublicCard>) => impl.getPublicCard(...a);
+export const recordScan = (...a: Parameters<typeof json.recordScan>) => impl.recordScan(...a);
 export const getPublicCardSnapshot = (...a: Parameters<typeof json.getPublicCardSnapshot>) => impl.getPublicCardSnapshot(...a);
 export const cleanupExpiredScans = (...a: Parameters<typeof json.cleanupExpiredScans>) => impl.cleanupExpiredScans(...a);
 export const countAdmins = (...a: Parameters<typeof json.countAdmins>) => impl.countAdmins(...a);
@@ -35,6 +35,8 @@ export const listAudit = (...a: Parameters<typeof json.listAudit>) => impl.listA
 export const listConsents = (...a: Parameters<typeof json.listConsents>) => impl.listConsents(...a);
 export const recordAudit = (...a: Parameters<typeof json.recordAudit>) => impl.recordAudit(...a);
 export const recordPrintJob = (...a: Parameters<typeof json.recordPrintJob>) => impl.recordPrintJob(...a);
+export const confirmPrintJob = (...a: Parameters<typeof json.confirmPrintJob>) => impl.confirmPrintJob(...a);
+export const isAdminActive = (...a: Parameters<typeof json.isAdminActive>) => impl.isAdminActive(...a);
 export const importCards = (...a: Parameters<typeof json.importCards>) => impl.importCards(...a);
 export const getAnalytics = (...a: Parameters<typeof json.getAnalytics>) => impl.getAnalytics(...a);
 /** True when runtime persistence is PostgreSQL (vs the local JSON dev file). */

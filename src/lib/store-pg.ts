@@ -58,8 +58,9 @@ CREATE TABLE IF NOT EXISTS dc_print_jobs (
   id uuid PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
   actor_id text, actor_name text NOT NULL,
   sheet text NOT NULL DEFAULT 'single', bleed boolean NOT NULL DEFAULT true, crop_marks boolean NOT NULL DEFAULT true,
-  note text NOT NULL DEFAULT '', card_tokens jsonb NOT NULL DEFAULT '[]'::jsonb
-);`;
+  note text NOT NULL DEFAULT '', card_tokens jsonb NOT NULL DEFAULT '[]'::jsonb, status text NOT NULL DEFAULT 'PRINT_INITIATED'
+);
+ALTER TABLE dc_print_jobs ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'PRINT_INITIATED';`;
 
 const COL: Record<string, string> = { doctorNameAr: 'doctor_name_ar', doctorNameEn: 'doctor_name_en', specialty: 'specialty', phone: 'phone', whatsapp: 'whatsapp', email: 'email', clinicAddress: 'clinic_address', mapsUrl: 'maps_url', website: 'website', bio: 'bio', portraitData: 'portrait_data', edition: 'edition', consentProfile: 'consent_profile', consentPhoto: 'consent_photo' };
 const PUBLIC_COLS = 'id, token, serial, doctor_name_ar, doctor_name_en, specialty, phone, whatsapp, email, clinic_address, maps_url, website, bio, edition, status, profile_status, print_status, distribution_status, distributed_at, consent_profile, consent_photo, created_at';
@@ -85,7 +86,7 @@ const adminRow = (r: Row): AdminSummary => ({ id: String(r.id), username: String
 const adminWithHash = (r: Row) => ({ ...adminRow(r), passwordHash: String(r.password_hash) });
 const auditRow = (r: Row): AuditEntry => ({ id: String(r.id), at: iso(r.at)!, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), action: String(r.action), cardId: r.card_id == null ? null : String(r.card_id), cardSerial: r.card_serial == null ? null : String(r.card_serial), details: String(r.details ?? '') });
 const consentRow = (r: Row): ConsentEvent => ({ id: String(r.id), at: iso(r.at)!, cardId: String(r.card_id), cardSerial: r.card_serial == null ? '' : String(r.card_serial), kind: r.kind as ConsentEvent['kind'], action: r.action as ConsentEvent['action'], source: r.source as ConsentSource, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), textVersion: String(r.text_version) });
-const printJobRow = (r: Row): PrintJob => ({ id: String(r.id), at: iso(r.at)!, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), sheet: String(r.sheet), bleed: Boolean(r.bleed), cropMarks: Boolean(r.crop_marks), note: String(r.note ?? ''), cardTokens: Array.isArray(r.card_tokens) ? r.card_tokens.map(String) : [] });
+const printJobRow = (r: Row): PrintJob => ({ id: String(r.id), at: iso(r.at)!, actorId: r.actor_id == null ? null : String(r.actor_id), actorName: String(r.actor_name), sheet: String(r.sheet), bleed: Boolean(r.bleed), cropMarks: Boolean(r.crop_marks), note: String(r.note ?? ''), cardTokens: Array.isArray(r.card_tokens) ? r.card_tokens.map(String) : [], status: (String(r.status ?? 'PRINT_INITIATED') as PrintJob['status']) });
 
 export function createPgStore(query: Query) {
   let ready: Promise<unknown> | null = null;
@@ -157,14 +158,20 @@ export function createPgStore(query: Query) {
       return { pin, serial: String(row.serial) };
     },
     async getUnclaimedCard(token: string) {
+      // Read-only: scan accounting lives in recordScan(), called once by the public API route.
       await init();
-      const { rows } = await query(`SELECT id, serial, claim_pin FROM dc_cards WHERE token = $1 AND status = 'UNCLAIMED'`, [token]);
-      if (!rows[0]) return null;
+      const { rows } = await query(`SELECT serial, claim_pin FROM dc_cards WHERE token = $1 AND status = 'UNCLAIMED'`, [token]);
+      return rows[0] ? { serial: String(rows[0].serial), pinRequired: rows[0].claim_pin != null } : null;
+    },
+    async recordScan(token: string) {
+      await init();
+      const { rows } = await query(`SELECT id FROM dc_cards WHERE token = $1`, [token]);
+      if (!rows[0]) return false;
       const id = String(rows[0].id);
       await query(`INSERT INTO dc_monthly (card_id,month,count) VALUES ($1,to_char(now() at time zone 'utc','YYYY-MM'),1) ON CONFLICT (card_id,month) DO UPDATE SET count = dc_monthly.count + 1`, [id]);
       await query(`INSERT INTO dc_scans (card_id) VALUES ($1)`, [id]);
       await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`);
-      return { serial: String(rows[0].serial), pinRequired: rows[0].claim_pin != null };
+      return true;
     },
     async claimUnclaimedCard(token: string, profile: Omit<DoctorCard, 'id' | 'token' | 'serial' | 'edition' | 'status' | 'distributionStatus' | 'distributedAt' | 'createdAt' | 'consentProfile' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'scans'>, pin: unknown): Promise<ClaimResult> {
       await init();
@@ -174,9 +181,12 @@ export function createPgStore(query: Query) {
       if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) return { ok: false, reason: 'locked', lockedUntil };
       if (!row.claim_pin) { await insertAudit('CLAIM_FAILED', null, String(row.id), `محاولة تفعيل لكارت ${String(row.serial)} بدون كود تفعيل مُعد`); return { ok: false, reason: 'missing-pin' }; }
       if (!verifyClaimPin(pin, String(row.claim_pin))) {
-        const failures = Number(row.claim_failures ?? 0) + 1;
-        if (failures >= 8) await query(`UPDATE dc_cards SET claim_failures = 0, claim_locked_until = now() + interval '15 minutes' WHERE id = $1`, [row.id]);
-        else await query(`UPDATE dc_cards SET claim_failures = $2 WHERE id = $1`, [row.id, failures]);
+        // Atomic increment + conditional lockout in a single statement — no lost updates under concurrency.
+        await query(
+          `UPDATE dc_cards
+             SET claim_failures = CASE WHEN claim_failures + 1 >= 8 THEN 0 ELSE claim_failures + 1 END,
+                 claim_locked_until = CASE WHEN claim_failures + 1 >= 8 THEN now() + interval '15 minutes' ELSE claim_locked_until END
+           WHERE id = $1`, [row.id]);
         await insertAudit('CLAIM_FAILED', null, String(row.id), `كود تفعيل خاطئ للكارت ${String(row.serial)}`);
         return { ok: false, reason: 'pin' };
       }
@@ -273,8 +283,11 @@ export function createPgStore(query: Query) {
     },
     async getCardForPrint(token: string) {
       await init();
+      // Production print only: UNCLAIMED blanks (activation PIN on the card) or ACTIVE + PUBLISHED profiles.
       const row = await cardRowByToken(token);
       if (!row || row.status === 'REVOKED') return null;
+      const printable = row.status === 'UNCLAIMED' || (row.status === 'ACTIVE' && row.profile_status === 'PUBLISHED');
+      if (!printable) return null;
       const c = toStored(row);
       return { doctorNameAr: c.doctorNameAr, doctorNameEn: c.doctorNameEn, specialty: c.specialty, serial: c.serial, token: c.token, edition: c.edition, status: c.status, profileStatus: c.profileStatus, portraitData: c.consentPhoto ? c.portraitData : null, claimPin: c.status === 'UNCLAIMED' ? decryptClaimPin(c.claimPin) : null };
     },
@@ -282,16 +295,6 @@ export function createPgStore(query: Query) {
       await init();
       const { rows } = await query(`SELECT * FROM dc_cards WHERE token = $1 AND status = 'ACTIVE' AND consent_profile AND profile_status = 'PUBLISHED'`, [token]);
       return rows[0] ? toCard(rows[0]) : null;
-    },
-    async getPublicCard(token: string) {
-      await init();
-      const { rows } = await query(`SELECT * FROM dc_cards WHERE token = $1 AND status = 'ACTIVE' AND consent_profile AND profile_status = 'PUBLISHED'`, [token]);
-      if (!rows[0]) return null;
-      const c = toCard(rows[0]);
-      await query(`INSERT INTO dc_monthly (card_id, month, count) VALUES ($1, to_char(now() at time zone 'utc','YYYY-MM'), 1) ON CONFLICT (card_id, month) DO UPDATE SET count = dc_monthly.count + 1`, [c.id]);
-      await query(`INSERT INTO dc_scans (card_id) VALUES ($1)`, [c.id]);
-      await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`);
-      return c;
     },
     async cleanupExpiredScans() { await init(); await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`); },
 
@@ -353,10 +356,29 @@ export function createPgStore(query: Query) {
     },
     async recordPrintJob(input: { cardTokens: string[]; sheet: string; bleed: boolean; cropMarks: boolean; note: string }, actor: Actor) {
       await init();
-      const { rows } = await query(`INSERT INTO dc_print_jobs (id, actor_id, actor_name, sheet, bleed, crop_marks, note, card_tokens) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING *`, [randomUUID(), actor?.id ?? null, actor?.name ?? 'النظام', input.sheet, input.bleed, input.cropMarks, input.note.slice(0, 200), JSON.stringify(input.cardTokens)]);
-      if (input.cardTokens.length) await query(`UPDATE dc_cards SET print_status = 'PRINTED' WHERE token = ANY($1::text[])`, [input.cardTokens]);
-      await insertAudit('PRINT_JOB', actor, null, `تسجيل طباعة (${input.sheet}) لعدد ${input.cardTokens.length} كارت`);
+      const { rows } = await query(`INSERT INTO dc_print_jobs (id, actor_id, actor_name, sheet, bleed, crop_marks, note, card_tokens, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'PRINT_INITIATED') RETURNING *`, [randomUUID(), actor?.id ?? null, actor?.name ?? 'النظام', input.sheet, input.bleed, input.cropMarks, input.note.slice(0, 200), JSON.stringify(input.cardTokens)]);
+      if (input.cardTokens.length) await query(`UPDATE dc_cards SET print_status = 'READY_FOR_PRINT' WHERE token = ANY($1::text[])`, [input.cardTokens]);
+      await insertAudit('PRINT_JOB', actor, null, `تسجيل بدء طباعة (${input.sheet}) لعدد ${input.cardTokens.length} كارت — بانتظار تأكيد اكتمال الطباعة`);
       return printJobRow(rows[0]);
+    },
+    async confirmPrintJob(cardTokens: string[], actor: Actor) {
+      await init();
+      const tokens = cardTokens.slice(0, 250);
+      const tokensJson = JSON.stringify(tokens);
+      if (tokens.length) await query(`UPDATE dc_cards SET print_status = 'PRINTED' WHERE token = ANY($1::text[]) AND print_status = 'READY_FOR_PRINT'`, [tokens]);
+      // Close the latest PRINT_INITIATED jobs fully contained in the confirmed set.
+      const closed = await query(
+        `UPDATE dc_print_jobs SET status = 'PRINTED'
+          WHERE status = 'PRINT_INITIATED'
+            AND card_tokens <@ $1::jsonb
+          RETURNING id`, [tokensJson]);
+      await insertAudit('PRINT_CONFIRMED', actor, null, `تأكيد اكتمال الطباعة لـ ${tokens.length} كارت — وظائف الطباعة المغلقة: ${closed.rows.length}`);
+      return { marked: tokens.length, jobsClosed: closed.rows.length };
+    },
+    async isAdminActive(id: string) {
+      await init();
+      const { rows } = await query(`SELECT disabled_at FROM dc_admins WHERE id = $1`, [id]);
+      return Boolean(rows[0]) && rows[0].disabled_at == null;
     },
     async importCards(rows: { doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string; clinicAddress: string; website: string; mapsUrl: string; bio: string }[], actor: Actor) {
       await init();

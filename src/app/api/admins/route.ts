@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 
 /** Admin-user management. OWNER role only. No user deletion — deactivation keeps the audit trail intact. */
 async function requireOwner(request: Request): Promise<{ session: import('@/lib/auth').Session | null; error: NextResponse | null }> {
-  const session = getSession(request);
+  const session = await getSession(request);
   if (!session) return { session: null, error: NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 }) };
   if (session.role !== 'OWNER') return { session: null, error: NextResponse.json({ error: 'هذه العملية متاحة لدور المالك (OWNER) فقط.' }, { status: 403 }) };
   return { session, error: null };
