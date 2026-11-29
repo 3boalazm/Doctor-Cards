@@ -9,7 +9,7 @@ import { CARD_TRIM, cropMarkGeometry, printQrUrl, QR_PRINT, SHEET_LAYOUTS } from
 const TRIM_LABEL = `${CARD_TRIM.widthMm} × ${CARD_TRIM.heightMm}`;
 import MedicalLineArt from '@/components/medical-line-art';
 
-type PrintCard = { doctorNameAr: string; doctorNameEn: string; specialty: string; serial: string; token: string; edition: string; status: 'UNCLAIMED' | 'ACTIVE' | 'SUSPENDED'; portraitData?: string | null };
+type PrintCard = { doctorNameAr: string; doctorNameEn: string; specialty: string; serial: string; token: string; edition: string; status: 'UNCLAIMED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED'; profileStatus?: 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED'; portraitData?: string | null; claimPin?: string | null };
 type SheetSize = 'single' | 'a4' | 'a5';
 const demoCopy = 'نسخة تجريبية — لو عاوز نسخة خاصة تواصل معانا';
 
@@ -27,6 +27,7 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
     setOrigin(window.location.origin);
     void params.then(async ({ token }) => {
       const response = await fetch(`/api/cards/${token}?mode=print`, { cache: 'no-store' });
+      if (response.status === 401) throw new Error('auth');
       if (!response.ok) throw new Error('unavailable');
       const data = await response.json() as PrintCard;
       const png = await QRCode.toDataURL(printQrUrl(window.location.origin, data.token), { width: 900, margin: QR_PRINT.renderMarginModules, errorCorrectionLevel: QR_PRINT.errorCorrectionLevel, color: { dark: '#0b1622', light: '#ffffff' } });
@@ -36,10 +37,16 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
   }, [params]);
 
   const shortUrl = useMemo(() => card && origin ? printQrUrl(origin, card.token) : '', [card, origin]);
-  if (error) return <main className="print-proof-page"><div className="print-error"><h1>تعذر فتح معاينة الطباعة</h1><a href="/">العودة للوحة التحكم</a></div></main>;
+  if (error) return <main className="print-proof-page"><div className="print-error"><h1>تعذر فتح معاينة الطباعة</h1><p>المعاينة للإدارة فقط — سجّل الدخول أولاً ثم ارجع لهذه الصفحة.</p><a href="/">تسجيل الدخول إلى لوحة التحكم</a></div></main>;
   if (!card || !qr) return <main className="print-proof-page"><div className="print-error">جارٍ تجهيز المعاينة...</div></main>;
 
   const count = sheet === 'a4' ? SHEET_LAYOUTS.A4.cardsPerSheet : sheet === 'a5' ? SHEET_LAYOUTS.A5.cardsPerSheet : 1;
+  const recordAndPrint = async () => {
+    try {
+      await fetch('/api/print-jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cardTokens: [card.token], sheet, bleed, cropMarks, note: 'Print proof approved from /print' }) });
+    } catch { /* printing still proceeds; the job is recorded best-effort */ }
+    window.print();
+  };
   const noBleed = bleed ? '' : 'no-bleed';
   const crop = cropMarks ? <CropMarks bleed={bleed}/> : null;
   return <main className={`print-proof-page ${sheet === 'single' ? 'single-proof' : 'sheet-mode'} ${noBleed}`}>
@@ -48,7 +55,7 @@ export default function PrintProof({ params }: { params: Promise<{ token: string
       <label>ورقة الطباعة <select value={sheet} onChange={(e) => setSheet(e.target.value as SheetSize)}><option value="single">كارت واحد</option><option value="a4">A4 · 8 كروت</option><option value="a5">A5 · 3 كروت</option></select></label>
       <label className="check-control"><input type="checkbox" checked={bleed} onChange={(e) => setBleed(e.target.checked)}/> 3 مم Bleed</label>
       <label className="check-control"><input type="checkbox" checked={cropMarks} onChange={(e) => setCropMarks(e.target.checked)}/> علامات قص</label>
-      <button className="print-action" onClick={() => window.print()}><Printer size={16}/> طباعة / حفظ PDF</button>
+      <button className="print-action" onClick={() => void recordAndPrint()}><Printer size={16}/> طباعة / حفظ PDF</button>
     </header>
     <section className="proof-heading"><h1>معاينة الطباعة · {card.serial}</h1><p>المقاس النهائي {TRIM_LABEL} مم. اختر ورقة الطباعة ثم راجع إثبات الطباعة.</p></section>
     <div className="proof-notice"><ShieldCheck size={15} style={{ verticalAlign: 'middle', marginInlineEnd: 5 }}/> إثبات بصري أولي؛ راجع معايرة المطبعة واتجاه الوجهين قبل اعتماد الإنتاج.</div>
@@ -82,7 +89,7 @@ function CardFace({ side, card, qr, shortUrl, bleed, children }: { side: 'front'
           {card.edition === 'DEMO' && <div className="demo-ribbon">{demoCopy}</div>}</>
       : <><MedicalLineArt className="card-art back-art"/>
           <div className="back-qr-frame"><img src={qr} alt="QR code"/></div>
-          <div className="back-copy"><div className="back-kicker"><span className="front-mark"><Stethoscope/></span>DOCTOR CARDS</div><div className="back-cta">امسح للتواصل<br/><span>SCAN TO CONNECT</span></div><div className="back-url">{shortUrl}</div><div className="back-serial">{card.serial}</div></div></>}
+          <div className="back-copy"><div className="back-kicker"><span className="front-mark"><Stethoscope/></span>DOCTOR CARDS</div><div className="back-cta">امسح للتواصل<br/><span>SCAN TO CONNECT</span></div><div className="back-url">{shortUrl}</div><div className="back-serial">{card.serial}</div>{card.status === 'UNCLAIMED' && <div className="back-pin" dir="ltr">PIN <b>{card.claimPin ?? '······'}</b></div>}</div></>}
   </article>{children}{!bleed && <span className="trim-size-label">{TRIM_LABEL} mm</span>}</div>;
 }
 function CropMarks({ bleed }: { bleed: boolean }) { const { viewBox, path } = cropMarkGeometry(bleed); return <svg className="crop-overlay" viewBox={viewBox} preserveAspectRatio="none" aria-hidden="true"><path d={path} fill="none" stroke="#111" strokeWidth=".18" vectorEffect="non-scaling-stroke"/></svg>; }

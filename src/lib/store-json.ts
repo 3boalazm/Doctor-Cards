@@ -2,6 +2,14 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { emptyExtras, normalizeExtras, type ProfileExtras } from './profile-extras';
+import { generateClaimPin, encryptClaimPin, decryptClaimPin, verifyClaimPin } from './claim-pin';
+import { CONSENT_TEXT_VERSION, consentActorName, type Actor, type ConsentEvent, type ConsentSource } from './consent';
+import type { AuditEntry } from './audit';
+import { hashPassword, verifyPassword } from './passwords';
+
+export type ProfileStatus = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
+export type PrintStatus = 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
+export type CardStatus = 'UNCLAIMED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
 
 export type DoctorCard = {
   id: string;
@@ -20,25 +28,63 @@ export type DoctorCard = {
   serial: string;
   token: string;
   edition: 'STANDARD' | 'LIMITED' | 'DEMO';
-  status: 'UNCLAIMED' | 'ACTIVE' | 'SUSPENDED';
+  status: CardStatus;
+  /** Public profile visibility, independent of the physical card lifecycle. */
+  profileStatus: ProfileStatus;
+  /** Print lifecycle of the physical card. */
+  printStatus: PrintStatus;
   distributionStatus: 'NOT_DISTRIBUTED' | 'DISTRIBUTED';
   distributedAt?: string;
   consentProfile: boolean;
   consentPhoto: boolean;
+  /** True when an activation PIN is set. The PIN itself is never exposed by list APIs. */
+  hasClaimPin: boolean;
   createdAt: string;
 };
+/** Card row as the management UI lists it: no portrait bytes, per-card scan totals. */
+export type ListedCard = Omit<DoctorCard, 'portraitData'> & { portraitData: null; hasPortrait: boolean; scans: number };
+export type StoredAdmin = { id: string; username: string; displayName: string; role: 'OWNER' | 'OPERATOR'; passwordHash: string; createdAt: string; disabledAt: string | null };
+export type AdminSummary = Omit<StoredAdmin, 'passwordHash'>;
+export type PrintJob = { id: string; at: string; actorId: string | null; actorName: string; sheet: string; bleed: boolean; cropMarks: boolean; note: string; cardTokens: string[] };
+export type MonthlyScans = { month: string; count: number };
+export type AnalyticsSummary = {
+  totalCards: number; unclaimedCards: number; activeCards: number; suspendedCards: number; revokedCards: number;
+  publishedCards: number; distributedCards: number; totalScans: number; scansThisMonth: number;
+  monthly: MonthlyScans[]; topCards: { serial: string; name: string; scans: number }[];
+};
 type ScanEvent = { cardId: string; at: string };
-type Store = { cards: DoctorCard[]; scans: ScanEvent[]; monthly: Record<string, number> };
+type StoredCard = Omit<DoctorCard, 'hasClaimPin'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null };
+type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[] };
+
 const dataDir = path.join(process.cwd(), '.data');
 const dataFile = path.join(dataDir, 'store.json');
 let writeQueue: Promise<unknown> = Promise.resolve();
 
-// P1 local development adapter only. Replace with PostgreSQL/Prisma before any real or production data.
+// P1 local development adapter only. Production uses PostgreSQL (store-pg.ts); see docs/audit-remediation.md.
+const emptyStore = (): Store => ({ cards: [], scans: [], monthly: {}, admins: [], consents: [], audit: [], printJobs: [] });
+
 async function readStore(): Promise<Store> {
   try {
     const raw = JSON.parse(await readFile(dataFile, 'utf8')) as Partial<Store>;
-    return { cards: (raw.cards ?? []).map((card) => ({ ...card, portraitData: card.portraitData ?? null, extras: normalizeExtras(card.extras), distributionStatus: card.distributionStatus ?? 'NOT_DISTRIBUTED' })), scans: raw.scans ?? [], monthly: raw.monthly ?? {} };
-  } catch { return { cards: [], scans: [], monthly: {} }; }
+    const cards = (raw.cards ?? []).map((card) => {
+      const status = (card.status ?? 'ACTIVE') as CardStatus;
+      const consentProfile = Boolean(card.consentProfile);
+      return {
+        ...card,
+        status,
+        // Legacy rows have no lifecycle separation; derive a coherent default.
+        profileStatus: (card.profileStatus as ProfileStatus | undefined) ?? (status === 'ACTIVE' && consentProfile ? 'PUBLISHED' : 'DRAFT'),
+        printStatus: (card.printStatus as PrintStatus | undefined) ?? 'NOT_PRINTED',
+        portraitData: card.portraitData ?? null,
+        extras: normalizeExtras(card.extras),
+        distributionStatus: card.distributionStatus ?? 'NOT_DISTRIBUTED',
+        claimPin: card.claimPin ?? null,
+        claimFailures: card.claimFailures ?? 0,
+        claimLockedUntil: card.claimLockedUntil ?? null,
+      };
+    });
+    return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [] };
+  } catch { return emptyStore(); }
 }
 async function writeStore(store: Store) {
   await mkdir(dataDir, { recursive: true });
@@ -55,35 +101,104 @@ async function mutate<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
   });
   await result; return result;
 }
+
+const publicCard = (card: StoredCard): DoctorCard => {
+  const { claimPin, claimFailures, claimLockedUntil, ...rest } = card;
+  return { ...rest, hasClaimPin: Boolean(claimPin) };
+};
+const adminSummary = ({ passwordHash, ...admin }: StoredAdmin): AdminSummary => admin;
+function auditEntry(store: Store, action: string, actor: Actor, card: StoredCard | null, details: string): AuditEntry {
+  const entry: AuditEntry = { id: randomUUID(), at: new Date().toISOString(), actorId: actor?.id ?? null, actorName: actor?.name ?? (card && !actor ? 'الطبيب / النظام' : 'النظام'), action, cardId: card?.id ?? null, cardSerial: card?.serial ?? null, details };
+  store.audit.push(entry);
+  return entry;
+}
+function consentEvents(store: Store, card: StoredCard, before: { consentProfile: boolean; consentPhoto: boolean }, source: ConsentSource, actor: Actor) {
+  const after = { consentProfile: card.consentProfile, consentPhoto: card.consentPhoto };
+  const kinds: { kind: 'PROFILE' | 'PHOTO'; key: 'consentProfile' | 'consentPhoto' }[] = [{ kind: 'PROFILE', key: 'consentProfile' }, { kind: 'PHOTO', key: 'consentPhoto' }];
+  for (const { kind, key } of kinds) {
+    if (before[key] === after[key]) continue;
+    const action = after[key] ? 'GRANT' : 'WITHDRAW';
+    store.consents.push({ id: randomUUID(), at: new Date().toISOString(), cardId: card.id, cardSerial: card.serial, kind, action, source, actorId: actor?.id ?? null, actorName: consentActorName(actor), textVersion: CONSENT_TEXT_VERSION });
+    auditEntry(store, action === 'GRANT' ? 'CONSENT_GRANTED' : 'CONSENT_WITHDRAWN', actor, card, `${kind === 'PROFILE' ? 'بيانات البروفايل' : 'الصورة الشخصية'}: ${action === 'GRANT' ? 'منح' : 'سحب'} الموافقة`);
+  }
+}
+/** Monotonic per-prefix serial allocation (unique even after dev-data cleanup). */
+function nextSerial(store: Store, prefix: string) {
+  let max = 0;
+  for (const card of store.cards) {
+    if (!card.serial.startsWith(prefix)) continue;
+    const value = Number(card.serial.slice(prefix.length));
+    if (Number.isFinite(value) && value > max) max = value;
+  }
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+function totalScans(store: Store) {
+  return Object.values(store.monthly).reduce((sum, count) => sum + count, 0);
+}
+const currentMonth = () => new Date().toISOString().slice(0, 7);
+function scanSummary(store: Store, cardId: string) {
+  return Object.entries(store.monthly).filter(([key]) => key.startsWith(`${cardId}:`)).reduce((sum, [, count]) => sum + count, 0);
+}
 function pruneEvents(store: Store, now = Date.now()) {
   const cutoff = now - 60 * 24 * 60 * 60 * 1000;
   store.scans = store.scans.filter((event) => new Date(event.at).getTime() >= cutoff);
 }
 export async function cleanupExpiredScans() {
-  await mutate((store) => { pruneEvents(store); });
+  return mutate((store) => { pruneEvents(store); });
 }
-export async function listCards() {
+
+export async function listCards(): Promise<ListedCard[]> {
   const store = await readStore();
-  return store.cards.map((card) => ({ ...card, scans: Object.entries(store.monthly).filter(([key]) => key.startsWith(`${card.id}:`)).reduce((sum, [, count]) => sum + count, 0) }));
+  return store.cards.map((card) => ({ ...publicCard(card), portraitData: null, hasPortrait: Boolean(card.portraitData), scans: scanSummary(store, card.id) }));
 }
-export async function createCard(input: Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus'>) {
+export async function getAdminCard(token: string) {
+  const store = await readStore();
+  const card = store.cards.find((item) => item.token === token);
+  return card ? publicCard(card) : null;
+}
+export async function createCard(input: Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus }, actor: Actor) {
   return mutate((store) => {
-    const sequence = store.cards.length + 1;
     const prefix = input.edition === 'LIMITED' ? 'AZM-L' : input.edition === 'DEMO' ? 'AZM-D' : 'AZM-S';
-    const card: DoctorCard = { ...input, id: randomUUID(), serial: `${prefix}${String(sequence).padStart(3, '0')}`, token: randomBytes(24).toString('base64url'), status: 'ACTIVE', distributionStatus: 'NOT_DISTRIBUTED', createdAt: new Date().toISOString() };
-    store.cards.unshift(card); return card;
+    const consentProfile = Boolean(input.consentProfile);
+    const profileStatus: ProfileStatus = input.profileStatus === 'PUBLISHED' && consentProfile ? 'PUBLISHED' : 'DRAFT';
+    const card: StoredCard = { ...input, profileStatus, printStatus: 'NOT_PRINTED', id: randomUUID(), serial: nextSerial(store, prefix), token: randomBytes(24).toString('base64url'), status: 'ACTIVE', distributionStatus: 'NOT_DISTRIBUTED', createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null };
+    store.cards.unshift(card);
+    consentEvents(store, card, { consentProfile: false, consentPhoto: false }, 'admin-create', actor);
+    auditEntry(store, 'CARD_CREATED', actor, card, `إنشاء كارت ${card.serial} (${input.edition}) — ${profileStatus === 'PUBLISHED' ? 'منشور' : 'مسودة'}`);
+    return publicCard(card);
   });
 }
-export async function createBlankCards(count: number) {
+export async function createBlankCards(count: number, actor: Actor) {
   return mutate((store) => {
-    const start = store.cards.length;
-    const cards = Array.from({ length: count }, (_, index): DoctorCard => ({
-      id: randomUUID(), token: randomBytes(24).toString('base64url'), serial: `AZM-S${String(start + index + 1).padStart(3, '0')}`,
-      doctorNameAr: '', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, extras: emptyExtras(),
-      edition: 'STANDARD', status: 'UNCLAIMED', distributionStatus: 'NOT_DISTRIBUTED', consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(),
-    }));
-    store.cards.unshift(...cards);
-    return cards;
+    // Allocate serials against the progressively growing set so a bulk run never duplicates a serial.
+    let nextValue = Number(nextSerial(store, 'AZM-S').slice('AZM-S'.length));
+    const cards = Array.from({ length: count }, (): { card: StoredCard; pin: string } => {
+      const pin = generateClaimPin();
+      const serial = `AZM-S${String(nextValue).padStart(3, '0')}`;
+      nextValue += 1;
+      const card: StoredCard = {
+        id: randomUUID(), token: randomBytes(24).toString('base64url'), serial,
+        doctorNameAr: '', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, extras: emptyExtras(),
+        edition: 'STANDARD', status: 'UNCLAIMED', profileStatus: 'DRAFT', printStatus: 'NOT_PRINTED', distributionStatus: 'NOT_DISTRIBUTED', consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(),
+        claimPin: encryptClaimPin(pin), claimFailures: 0, claimLockedUntil: null,
+      };
+      return { card, pin };
+    });
+    store.cards.unshift(...cards.map(({ card }) => card));
+    for (const { card } of cards) auditEntry(store, 'BLANK_CARDS_CREATED', actor, card, `توليد كارت فارغ ${card.serial}`);
+    return cards.map(({ card, pin }) => ({ ...publicCard(card), claimPin: pin }));
+  });
+}
+export async function regenerateClaimPin(token: string, actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status !== 'UNCLAIMED') return null;
+    const pin = generateClaimPin();
+    card.claimPin = encryptClaimPin(pin);
+    card.claimFailures = 0;
+    card.claimLockedUntil = null;
+    auditEntry(store, 'CLAIM_PIN_RESET', actor, card, `إعادة توليد كود التفعيل للكارت ${card.serial}`);
+    return { pin, serial: card.serial };
   });
 }
 export async function getUnclaimedCard(token: string) {
@@ -92,44 +207,264 @@ export async function getUnclaimedCard(token: string) {
     if (!card) return null;
     const now = new Date(); const month = now.toISOString().slice(0, 7); const key = `${card.id}:${month}`;
     store.monthly[key] = (store.monthly[key] ?? 0) + 1; store.scans.push({ cardId: card.id, at: now.toISOString() }); pruneEvents(store, now.getTime());
-    return { serial: card.serial };
+    return { serial: card.serial, pinRequired: Boolean(card.claimPin) };
   });
 }
 type ClaimInput = Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'consentPhoto'>;
-export async function claimUnclaimedCard(token: string, profile: ClaimInput) {
+export type ClaimResult = { ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'pin' | 'locked' | 'missing-pin'; lockedUntil?: string };
+export async function claimUnclaimedCard(token: string, profile: ClaimInput, pin: unknown): Promise<ClaimResult> {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token && item.status === 'UNCLAIMED');
-    if (!card) return null;
-    Object.assign(card, profile, { consentProfile: true, status: 'ACTIVE' as const });
-    return card;
+    if (!card) return { ok: false, reason: 'not-found' };
+    if (card.claimLockedUntil && new Date(card.claimLockedUntil).getTime() > Date.now()) return { ok: false, reason: 'locked', lockedUntil: card.claimLockedUntil };
+    if (!card.claimPin) { auditEntry(store, 'CLAIM_FAILED', null, card, `محاولة تفعيل لكارت ${card.serial} بدون كود تفعيل مُعد`); return { ok: false, reason: 'missing-pin' }; }
+    if (!verifyClaimPin(pin, card.claimPin)) {
+      card.claimFailures += 1;
+      if (card.claimFailures >= 8) { card.claimLockedUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString(); card.claimFailures = 0; }
+      auditEntry(store, 'CLAIM_FAILED', null, card, `كود تفعيل خاطئ للكارت ${card.serial}`);
+      return { ok: false, reason: 'pin' };
+    }
+    const before = { consentProfile: card.consentProfile, consentPhoto: card.consentPhoto };
+    Object.assign(card, profile, { consentProfile: true, status: 'ACTIVE' as CardStatus, profileStatus: 'PUBLISHED' as ProfileStatus, claimFailures: 0, claimLockedUntil: null });
+    consentEvents(store, card, before, 'doctor-claim', null);
+    auditEntry(store, 'CARD_CLAIMED', null, card, `الطبيب فعّل الكارت ${card.serial} ونشر البروفايل`);
+    return { ok: true, card: publicCard(card) };
   });
 }
-export async function updateCard(token: string, patch: Partial<Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'edition' | 'status' | 'distributionStatus' | 'consentProfile' | 'consentPhoto'>>) {
+type DetailsPatch = Partial<Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'edition' | 'consentProfile' | 'consentPhoto'>>;
+export async function updateCardDetails(token: string, patch: DetailsPatch, actor: Actor): Promise<{ ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'revoked' }> {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card) return { ok: false, reason: 'not-found' };
+    if (card.status === 'REVOKED') return { ok: false, reason: 'revoked' };
+    const before = { consentProfile: card.consentProfile, consentPhoto: card.consentPhoto };
+    Object.assign(card, patch);
+    if (!card.consentProfile && card.profileStatus === 'PUBLISHED') {
+      // Never keep a profile public after consent was withdrawn.
+      card.profileStatus = 'UNPUBLISHED';
+      auditEntry(store, 'PROFILE_UNPUBLISHED', actor, card, 'سحب موافقة البروفايل — أُلغي النشر تلقائيًا');
+    }
+    consentEvents(store, card, before, 'admin-edit', actor);
+    auditEntry(store, 'CARD_UPDATED', actor, card, `تعديل بيانات الطبيب في الكارت ${card.serial}`);
+    return { ok: true, card: publicCard(card) };
+  });
+}
+export async function setCardStatus(token: string, status: 'SUSPENDED' | 'ACTIVE', actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status === 'REVOKED' || card.status === 'UNCLAIMED') return null;
+    card.status = status;
+    auditEntry(store, status === 'SUSPENDED' ? 'CARD_SUSPENDED' : 'CARD_REACTIVATED', actor, card, status === 'SUSPENDED' ? `إيقاف الكارت ${card.serial}` : `إعادة تفعيل الكارت ${card.serial}`);
+    return publicCard(card);
+  });
+}
+export async function revokeCard(token: string, actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status === 'REVOKED') return null;
+    card.status = 'REVOKED';
+    card.profileStatus = 'UNPUBLISHED';
+    auditEntry(store, 'CARD_REVOKED', actor, card, `إلغاء الكارت ${card.serial} نهائيًا وإخفاء البروفايل`);
+    return publicCard(card);
+  });
+}
+export async function setProfileStatus(token: string, profileStatus: ProfileStatus, actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status === 'REVOKED') return null;
+    if (profileStatus === 'PUBLISHED' && !card.consentProfile) return { ok: false as const, reason: 'consent-required' as const };
+    card.profileStatus = profileStatus;
+    auditEntry(store, profileStatus === 'PUBLISHED' ? 'PROFILE_PUBLISHED' : profileStatus === 'UNPUBLISHED' ? 'PROFILE_UNPUBLISHED' : 'PROFILE_DRAFTED', actor, card, `تغيير حالة نشر بروفايل الكارت ${card.serial} إلى ${profileStatus}`);
+    return { ok: true as const, card: publicCard(card) };
+  });
+}
+export async function setPrintStatus(token: string, printStatus: PrintStatus, actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card) return null;
+    card.printStatus = printStatus;
+    auditEntry(store, 'PRINT_STATUS', actor, card, `حالة الطباعة للكارت ${card.serial}: ${printStatus}`);
+    return publicCard(card);
+  });
+}
+export async function setDistributionStatus(token: string, distributionStatus: 'DISTRIBUTED' | 'NOT_DISTRIBUTED', actor: Actor) {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card) return null;
+    card.distributionStatus = distributionStatus;
+    card.distributedAt = distributionStatus === 'DISTRIBUTED' ? new Date().toISOString() : undefined;
+    auditEntry(store, distributionStatus === 'DISTRIBUTED' ? 'CARD_DISTRIBUTED' : 'CARD_UNDISTRIBUTED', actor, card, distributionStatus === 'DISTRIBUTED' ? `تسجيل تسليم الكارت ${card.serial}` : `إلغاء تسجيل تسليم الكارت ${card.serial}`);
+    return publicCard(card);
+  });
+}
+/** Legacy shim kept for the print/public metadata paths that predate lifecycle separation. */
+export async function updateCard(token: string, patch: Partial<Pick<DoctorCard, 'edition' | 'distributionStatus' | 'consentProfile' | 'consentPhoto'>>, actor: Actor = null) {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token); if (!card) return null;
+    const before = { consentProfile: card.consentProfile, consentPhoto: card.consentPhoto };
     Object.assign(card, patch);
     if (patch.distributionStatus) card.distributedAt = patch.distributionStatus === 'DISTRIBUTED' ? new Date().toISOString() : undefined;
-    return card;
+    consentEvents(store, card, before, 'admin-edit', actor);
+    return publicCard(card);
   });
 }
 export async function getCardForPrint(token: string) {
+  // Print proof is an admin tool (route enforces the session). It works for DRAFT and
+  // UNPUBLISHED cards so artwork can be reviewed before publishing, and for UNCLAIMED
+  // blanks so the activation PIN can be rendered on the physical card.
   const store = await readStore(); const card = store.cards.find((item) => item.token === token);
-  if (!card || (card.status !== 'UNCLAIMED' && (card.status !== 'ACTIVE' || !card.consentProfile))) return null;
+  if (!card || card.status === 'REVOKED') return null;
   const { doctorNameAr, doctorNameEn, specialty, serial, token: qrToken, edition, portraitData, status } = card;
-  return { doctorNameAr, doctorNameEn, specialty, serial, token: qrToken, edition, status, portraitData: card.consentPhoto ? portraitData : null };
+  return { doctorNameAr, doctorNameEn, specialty, serial, token: qrToken, edition, status, profileStatus: card.profileStatus, portraitData: card.consentPhoto ? portraitData : null, claimPin: card.status === 'UNCLAIMED' ? decryptClaimPin(card.claimPin) : null };
 }
 export async function getPublicCardSnapshot(token: string) {
   const store = await readStore();
   const card = store.cards.find((item) => item.token === token);
-  return card && card.status === 'ACTIVE' && card.consentProfile ? card : null;
+  return card && card.status === 'ACTIVE' && card.consentProfile && card.profileStatus === 'PUBLISHED' ? publicCard(card) : null;
 }
 export async function getPublicCard(token: string) {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token);
-    if (!card || card.status !== 'ACTIVE' || !card.consentProfile) return null;
+    if (!card || card.status !== 'ACTIVE' || !card.consentProfile || card.profileStatus !== 'PUBLISHED') return null;
     const now = new Date(); const month = now.toISOString().slice(0, 7); const key = `${card.id}:${month}`;
     store.monthly[key] = (store.monthly[key] ?? 0) + 1;
     store.scans.push({ cardId: card.id, at: now.toISOString() }); pruneEvents(store, now.getTime());
-    return card;
+    return publicCard(card);
   });
+}
+
+// ---------- admins ----------
+export async function countAdmins() {
+  const store = await readStore();
+  return store.admins.length;
+}
+export async function listAdmins(): Promise<AdminSummary[]> {
+  const store = await readStore();
+  return store.admins.map(adminSummary);
+}
+export async function findAdminByUsername(username: string): Promise<StoredAdmin | null> {
+  const store = await readStore();
+  const normalized = username.trim().toLowerCase();
+  return store.admins.find((admin) => admin.username === normalized) ?? null;
+}
+export async function createAdmin(input: { username: string; displayName: string; role: 'OWNER' | 'OPERATOR'; password: string }, actor: Actor): Promise<AdminSummary | null> {
+  return mutate((store) => {
+    const username = input.username.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(username) || store.admins.some((admin) => admin.username === username)) return null;
+    const admin: StoredAdmin = { id: randomUUID(), username, displayName: input.displayName.trim().slice(0, 80) || username, role: input.role, passwordHash: hashPassword(input.password), createdAt: new Date().toISOString(), disabledAt: null };
+    store.admins.push(admin);
+    auditEntry(store, 'ADMIN_CREATED', actor, null, `إضافة المستخدم الإداري ${username} بدور ${admin.role}`);
+    return adminSummary(admin);
+  });
+}
+export type DisableResult = { ok: true; admin: AdminSummary } | { ok: false; reason: 'not-found' | 'last-owner' };
+export async function setAdminDisabled(id: string, disabled: boolean, actor: Actor): Promise<DisableResult> {
+  return mutate((store) => {
+    const admin = store.admins.find((item) => item.id === id);
+    if (!admin) return { ok: false, reason: 'not-found' };
+    if (disabled && admin.role === 'OWNER' && store.admins.filter((item) => item.role === 'OWNER' && !item.disabledAt).length <= 1) {
+      return { ok: false, reason: 'last-owner' };
+    }
+    admin.disabledAt = disabled ? new Date().toISOString() : null;
+    auditEntry(store, disabled ? 'ADMIN_DISABLED' : 'ADMIN_ENABLED', actor, null, `${disabled ? 'إيقاف' : 'إعادة تفعيل'} المستخدم ${admin.username}`);
+    return { ok: true, admin: adminSummary(admin) };
+  });
+}
+export async function verifyAdminCredentials(username: string, password: string): Promise<AdminSummary | null> {
+  const store = await readStore();
+  const admin = store.admins.find((item) => item.username === username.trim().toLowerCase());
+  if (!admin || admin.disabledAt) return null;
+  return verifyPassword(password, admin.passwordHash) ? adminSummary(admin) : null;
+}
+export async function recordAdminLogin(admin: AdminSummary | null, username: string, success: boolean) {
+  return mutate((store) => {
+    auditEntry(store, success ? 'ADMIN_LOGIN' : 'ADMIN_LOGIN_FAILED', admin ? { id: admin.id, name: admin.displayName, role: admin.role } : null, null, success ? `تسجيل دخول ${admin!.username}` : `فشل دخول للحساب ${username.slice(0, 40)}`);
+  });
+}
+
+// ---------- audit & consents ----------
+export async function listAudit(limit = 100): Promise<(AuditEntry & { cardSerial: string | null })[]> {
+  const store = await readStore();
+  return store.audit.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, Math.min(Math.max(limit, 1), 250));
+}
+export async function listConsents(cardId: string): Promise<ConsentEvent[]> {
+  const store = await readStore();
+  return store.consents.filter((event) => event.cardId === cardId).sort((a, b) => a.at.localeCompare(b.at));
+}
+export async function recordAudit(action: string, actor: Actor, details: string, cardToken?: string) {
+  return mutate((store) => {
+    const card = cardToken ? store.cards.find((item) => item.token === cardToken) ?? null : null;
+    auditEntry(store, action, actor, card, details);
+  });
+}
+
+/** Records a print job and marks the listed cards as PRINTED. */
+export async function recordPrintJob(input: { cardTokens: string[]; sheet: string; bleed: boolean; cropMarks: boolean; note: string }, actor: Actor) {
+  return mutate((store) => {
+    const job: PrintJob = { id: randomUUID(), at: new Date().toISOString(), actorId: actor?.id ?? null, actorName: actor?.name ?? 'النظام', sheet: input.sheet, bleed: input.bleed, cropMarks: input.cropMarks, note: input.note.slice(0, 200), cardTokens: input.cardTokens };
+    store.printJobs.push(job);
+    const marked: string[] = [];
+    for (const token of input.cardTokens) {
+      const card = store.cards.find((item) => item.token === token);
+      if (!card) continue;
+      card.printStatus = 'PRINTED';
+      marked.push(card.serial);
+    }
+    auditEntry(store, 'PRINT_JOB', actor, null, `تسجيل طباعة (${job.sheet}) لعدد ${marked.length} كارت: ${marked.join(', ')}`);
+    return job;
+  });
+}
+/** CSV bulk import: every row becomes a DRAFT card with no consent attestation. */
+export async function importCards(rows: { doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string; clinicAddress: string; website: string; mapsUrl: string; bio: string }[], actor: Actor) {
+  return mutate((store) => {
+    const created: DoctorCard[] = [];
+    let nextValue = Number(nextSerial(store, 'AZM-S').slice('AZM-S'.length));
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      const serial = `AZM-S${String(nextValue).padStart(3, '0')}`;
+      nextValue += 1;
+      const card: StoredCard = {
+        id: randomUUID(), token: randomBytes(24).toString('base64url'), serial,
+        ...row, portraitData: null, extras: emptyExtras(), edition: 'STANDARD', status: 'ACTIVE', profileStatus: 'DRAFT', printStatus: 'NOT_PRINTED', distributionStatus: 'NOT_DISTRIBUTED',
+        consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null,
+      };
+      created.push(publicCard(card));
+      store.cards.unshift(card);
+      auditEntry(store, 'CARDS_IMPORTED', actor, card, `استيراد ${card.serial} كمسودة بدون نشر`);
+    }
+    return created;
+  });
+}
+
+export async function getAnalytics(): Promise<AnalyticsSummary> {
+  const store = await readStore();
+  const month = currentMonth();
+  const monthlyTotals = new Map<string, number>();
+  for (const [key, count] of Object.entries(store.monthly)) {
+    const monthPart = key.slice(key.indexOf(':') + 1);
+    monthlyTotals.set(monthPart, (monthlyTotals.get(monthPart) ?? 0) + count);
+  }
+  const monthly = [...monthlyTotals.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-12).map(([m, count]) => ({ month: m, count }));
+  const perCard = new Map<string, number>();
+  for (const [key, count] of Object.entries(store.monthly)) {
+    const id = key.slice(0, key.indexOf(':'));
+    perCard.set(id, (perCard.get(id) ?? 0) + count);
+  }
+  const topCards = [...perCard.entries()].map(([id, scans]) => {
+    const card = store.cards.find((item) => item.id === id);
+    return card ? { serial: card.serial, name: card.doctorNameAr || card.serial, scans } : null;
+  }).filter((item): item is { serial: string; name: string; scans: number } => Boolean(item)).sort((a, b) => b.scans - a.scans).slice(0, 5);
+  return {
+    totalCards: store.cards.length,
+    unclaimedCards: store.cards.filter((card) => card.status === 'UNCLAIMED').length,
+    activeCards: store.cards.filter((card) => card.status === 'ACTIVE').length,
+    suspendedCards: store.cards.filter((card) => card.status === 'SUSPENDED').length,
+    revokedCards: store.cards.filter((card) => card.status === 'REVOKED').length,
+    publishedCards: store.cards.filter((card) => card.profileStatus === 'PUBLISHED' && card.status === 'ACTIVE').length,
+    distributedCards: store.cards.filter((card) => card.distributionStatus === 'DISTRIBUTED').length,
+    totalScans: totalScans(store),
+    scansThisMonth: monthlyTotals.get(month) ?? 0,
+    monthly,
+    topCards,
+  };
 }

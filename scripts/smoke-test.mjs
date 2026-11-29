@@ -3,19 +3,31 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 const base = process.env.TEST_BASE_URL || 'http://localhost:3000';
 const createdTokens = [];
+const adminPassword = process.env.ADMIN_PASSWORD || 'doctorcards-preview-only';
 try {
-  const login = await fetch(`${base}/api/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: process.env.ADMIN_PASSWORD || 'doctorcards-preview-only' }) });
-  assert.equal(login.status, 200, 'local admin login should succeed');
+  const login = await fetch(`${base}/api/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: adminPassword }) });
+  assert.equal(login.status, 200, 'local admin login should bootstrap and succeed');
   const cookie = login.headers.get('set-cookie')?.split(';')[0];
   assert.ok(cookie, 'login should set an HttpOnly session cookie');
   const headers = { 'content-type': 'application/json', cookie };
   const denied = await fetch(`${base}/api/cards`);
   assert.equal(denied.status, 401, 'admin listing must reject unauthenticated requests');
-  const invalid = await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'ناقص موافقة' }) });
-  assert.equal(invalid.status, 400, 'profile publication must require recorded consent');
+
+  // --- Lifecycle: create without consent => DRAFT, not publicly visible ---
+  const draft = await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'مسودة بدون موافقة', specialty: 'باطنة', edition: 'DEMO' }) });
+  assert.equal(draft.status, 201, 'card without consent may be saved as a draft');
+  const draftCard = await draft.json(); createdTokens.push(draftCard.token);
+  assert.equal(draftCard.profileStatus, 'DRAFT');
+  const draftPublic = await fetch(`${base}/api/cards/${draftCard.token}`);
+  assert.equal(draftPublic.status, 404, 'unconsented draft must not be publicly visible');
+  const publishDenied = await fetch(`${base}/api/cards/${draftCard.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'set-profile-status', profileStatus: 'PUBLISHED' }) });
+  assert.equal(publishDenied.status, 400, 'publish must require recorded consent');
+
+  // --- Lifecycle: consent + publish => live profile ---
   const create = await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'اختبار تكاملي', doctorNameEn: 'Integration Test', specialty: 'اختبار', phone: '+201000000000', email: 'test@example.test', portraitData: 'data:image/jpeg;base64,/9j/2Q==', edition: 'DEMO', consentProfile: true, consentPhoto: true }) });
   assert.equal(create.status, 201, 'authorized admin should create a demo card');
   const card = await create.json(); createdTokens.push(card.token);
+  assert.equal(card.profileStatus, 'PUBLISHED');
   assert.match(card.serial, /^AZM-D\d{3}$/);
   assert.match(card.token, /^[A-Za-z0-9_-]{32}$/);
   const profileResponse = await fetch(`${base}/api/cards/${card.token}`);
@@ -25,7 +37,9 @@ try {
   assert.equal(profile.portraitData, 'data:image/jpeg;base64,/9j/2Q==', 'consented portrait should render on public profile');
   assert.equal('serial' in profile, false, 'public profile must not expose internal serial');
   assert.equal('token' in profile, false, 'public profile must not expose token');
-  const printResponse = await fetch(`${base}/api/cards/${card.token}?mode=print`);
+  const printDenied = await fetch(`${base}/api/cards/${card.token}?mode=print`);
+  assert.equal(printDenied.status, 401, 'print proof is an admin tool and must require a session');
+  const printResponse = await fetch(`${base}/api/cards/${card.token}?mode=print`, { headers: { cookie } });
   assert.equal((await printResponse.json()).portraitData, 'data:image/jpeg;base64,/9j/2Q==');
   const vcfResponse = await fetch(`${base}/api/cards/${card.token}/vcf`);
   assert.equal(vcfResponse.status, 200);
@@ -34,30 +48,76 @@ try {
   assert.match(vcf, /VERSION:3\.0\r\n/);
   assert.match(vcf, /FN:اختبار تكاملي \/ Integration Test\r\n/);
   assert.match(vcf, /TEL;TYPE=WORK,VOICE:\+201000000000\r\n/);
+
+  // --- Suspension hides the profile ---
   const suspend = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'toggle-status', status: 'SUSPENDED' }) });
   assert.equal(suspend.status, 200);
   const hidden = await fetch(`${base}/api/cards/${card.token}`);
   assert.equal(hidden.status, 404, 'suspended card must hide its profile');
   const reactivate = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'toggle-status', status: 'ACTIVE' }) });
   assert.equal(reactivate.status, 200);
+
+  // --- Withdrawing profile consent auto-unpublishes ---
+  const unpublish = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ doctorNameAr: 'اختبار تكاملي', specialty: 'اختبار', consentProfile: false, consentPhoto: false, edition: 'DEMO' }) });
+  assert.equal(unpublish.status, 200);
+  const hiddenAfterConsent = await fetch(`${base}/api/cards/${card.token}`);
+  assert.equal(hiddenAfterConsent.status, 404, 'withdrawing consent must unpublish the profile automatically');
+  const republishDenied = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'set-profile-status', profileStatus: 'PUBLISHED' }) });
+  assert.equal(republishDenied.status, 400);
+  const consents = await (await fetch(`${base}/api/cards/${card.token}?mode=consents`, { headers: { cookie } })).json();
+  assert.ok(Array.isArray(consents) && consents.length >= 2, 'consent evidence events must be recorded');
+  assert.ok(consents.some((event) => event.action === 'WITHDRAW'), 'withdrawal must be recorded in the consent log');
+
+  // --- Distribution marking ---
   const distribution = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'toggle-distribution', distributionStatus: 'DISTRIBUTED' }) });
   assert.equal(distribution.status, 200);
+
+  // --- Bulk blanks: claiming requires the activation PIN ---
   const bulk = await fetch(`${base}/api/cards/bulk`, { method: 'POST', headers, body: JSON.stringify({ count: 2 }) });
   assert.equal(bulk.status, 201, 'admin should bulk-generate blank cards');
   const blankCards = (await bulk.json()).cards; assert.equal(blankCards.length, 2);
+  assert.ok(blankCards.every((item) => item.claimPin && /^\d{6}$/.test(item.claimPin)), 'each blank card gets a 6-digit activation PIN shown once');
   const blank = blankCards[0]; createdTokens.push(...blankCards.map((item) => item.token));
   assert.equal(blank.status, 'UNCLAIMED'); assert.equal(blank.doctorNameAr, '');
   const claimLanding = await fetch(`${base}/api/cards/${blank.token}`);
   const claimPayload = await claimLanding.json();
   assert.equal(claimPayload.state, 'UNCLAIMED'); assert.equal(claimPayload.serial, blank.serial);
   const claimData = { doctorNameAr: 'طبيب مستلم', doctorNameEn: 'Claimed Doctor', specialty: 'باطنة', phone: '+201111111111', consentProfile: true };
-  const claimed = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(claimData) });
-  assert.equal(claimed.status, 200, 'doctor may claim a blank card after explicit consent');
+  const noPin = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(claimData) });
+  assert.equal(noPin.status, 401, 'claim without PIN must be rejected');
+  const wrongPin = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...claimData, claimPin: '000000' }) });
+  assert.ok([401, 429].includes(wrongPin.status), 'claim with a wrong PIN must be rejected');
+  const claimed = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...claimData, claimPin: blank.claimPin }) });
+  assert.equal(claimed.status, 200, 'doctor may claim a blank card with the activation PIN after explicit consent');
   const claimedProfile = await (await fetch(`${base}/api/cards/${blank.token}`)).json();
   assert.equal(claimedProfile.state, 'ACTIVE'); assert.equal(claimedProfile.doctorNameAr, 'طبيب مستلم');
-  const duplicateClaim = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(claimData) });
+  const duplicateClaim = await fetch(`${base}/api/cards/${blank.token}/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...claimData, claimPin: blank.claimPin }) });
   assert.equal(duplicateClaim.status, 409, 'a card must not be claimed twice');
-  console.log('Smoke tests passed: auth, create, portrait, QR privacy, suspension, distribution, bulk blank generation, and claim flow.');
+
+  // --- Revoke is terminal ---
+  const revoke = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'revoke' }) });
+  assert.equal(revoke.status, 200);
+  const revokedProfile = await fetch(`${base}/api/cards/${card.token}`);
+  assert.equal(revokedProfile.status, 404, 'revoked card must hide its profile');
+  const revive = await fetch(`${base}/api/cards/${card.token}`, { method: 'PATCH', headers, body: JSON.stringify({ action: 'toggle-status', status: 'ACTIVE' }) });
+  assert.equal(revive.status, 409, 'a revoked card must not be reactivated');
+
+  // --- Audit, analytics, retention endpoints ---
+  const audit = await fetch(`${base}/api/audit?limit=20`, { headers: { cookie } });
+  assert.equal(audit.status, 200);
+  const auditEntries = await audit.json();
+  assert.ok(auditEntries.some((entry) => entry.action === 'CARD_CREATED'), 'audit log must record card creation');
+  assert.ok(auditEntries.some((entry) => entry.action === 'CARD_CLAIMED' || entry.action === 'CLAIM_FAILED'), 'audit log must record claim events');
+  const analytics = await fetch(`${base}/api/analytics`, { headers: { cookie } });
+  assert.equal(analytics.status, 200);
+  const analyticsBody = await analytics.json();
+  assert.ok(analyticsBody.totalCards >= createdTokens.length, 'analytics must reflect stored cards');
+  const cronDenied = await fetch(`${base}/api/cron/scan-retention`);
+  assert.equal(cronDenied.status, 401, 'retention cron must reject unauthenticated calls without CRON_SECRET');
+  const cronAllowed = await fetch(`${base}/api/cron/scan-retention`, { headers: { cookie } });
+  assert.equal(cronAllowed.status, 200, 'an authenticated admin may trigger retention');
+
+  console.log('Smoke tests passed: bootstrap auth, lifecycle draft→publish, consent evidence + auto-unpublish, suspension, revoke-terminal, distribution, PIN-gated claim, audit, analytics, retention.');
 } finally {
   // Remove only the synthetic test record; never mutate the demo or operational records.
   if (createdTokens.length) {
@@ -68,6 +128,8 @@ try {
       store.cards = store.cards.filter((item) => !createdTokens.includes(item.token));
       store.scans = store.scans.filter((event) => !removed.includes(event.cardId));
       for (const key of Object.keys(store.monthly)) if (removed.some((id) => key.startsWith(`${id}:`))) delete store.monthly[key];
+      store.audit = (store.audit ?? []).filter((entry) => !removed.includes(entry.cardId));
+      store.consents = (store.consents ?? []).filter((event) => !removed.includes(event.cardId));
       await writeFile(file, JSON.stringify(store, null, 2));
     } catch { /* Test server may use a different storage path; synthetic test data is clearly named. */ }
   }

@@ -146,3 +146,5 @@
   .proof-sides{gap:22px}
   .sheet-preview{overflow:auto;align-items:flex-start;padding:8px}
 }
+.back-pin{margin-top:2mm;font-size:9pt;letter-spacing:.18em;color:#0b1622;opacity:.85}
+.back-pin b{font-size:11pt;letter-spacing:.3em}

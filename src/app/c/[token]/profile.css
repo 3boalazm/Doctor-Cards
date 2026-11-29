@@ -396,3 +396,4 @@
   .sheet-primary{background:var(--ink);color:#fff}
   .sheet-secondary{background:#fff;border-color:rgba(20,45,70,.1)}
 }
+.claim-pin-field input{letter-spacing:.35em;font-size:22px;text-align:center;font-variant-numeric:tabular-nums}
