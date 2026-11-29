@@ -47,25 +47,32 @@ function trackInflight(context: BrowserContext) {
     throw new Error(`requests still in flight after 15 s (${inflight})`);
   };
 }
-const settlers = new WeakMap<BrowserContext, () => Promise<void>>();
-/** Opens an extra, isolated browser context (another user) whose requests are settled before it closes. */
-export async function newUserContext(browser: Browser) {
-  const context = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
-  settlers.set(context, trackInflight(context));
-  return context;
-}
-export async function closeSettled(context: BrowserContext) {
-  await settlers.get(context)?.();
-  await context.close();
-}
+type Fixtures = {
+  cleanStore: void;
+  /** Opens an extra, isolated browser context (another user). Every one is settled and closed in teardown — even when the test fails. */
+  newUserContext: () => Promise<BrowserContext>;
+};
 
-export const test = base.extend<{ cleanStore: void }>({
-  // Runs first (auto) and is torn down last, after `context` below has settled its requests.
+export const test = base.extend<Fixtures>({
+  // Runs first (auto) and is torn down last, after the contexts below have settled their requests and closed.
   cleanStore: [async ({}, use) => { await resetStore(); await use(); }, { auto: true }],
   context: async ({ context }, use) => {
     const settle = trackInflight(context);
     await use(context);
     await settle();
+  },
+  newUserContext: async ({ browser }: { browser: Browser }, use) => {
+    const created: { context: BrowserContext; settle: () => Promise<void> }[] = [];
+    await use(async () => {
+      const context = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+      created.push({ context, settle: trackInflight(context) });
+      return context;
+    });
+    const errors: unknown[] = [];
+    for (const { context, settle } of created) {
+      try { await settle(); } catch (error) { errors.push(error); } finally { await context.close().catch(() => undefined); }
+    }
+    if (errors.length) throw errors[0];
   },
 });
 export { expect };

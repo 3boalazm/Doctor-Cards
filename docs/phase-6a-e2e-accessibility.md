@@ -16,6 +16,8 @@ npx playwright show-report                                            # HTML rep
   `tests/e2e/support/env.ts`, proven by `db-guard.spec.ts`); the fixture re-checks `current_database()` and truncates every
   `dc_*` table except `dc_schema_migrations` (schema history from versioned migrations is never wiped). Without it, the server uses a fresh JSON store via the new `DC_DATA_DIR` setting.
 - One worker, a store reset before every test, unique synthetic names — tests do not depend on order or IDs.
+- Extra users (operator, doctor) come from the `newUserContext` fixture, which settles and closes every context it
+  created in teardown — also when a test fails.
 - Teardown waits until every browser context has no request in flight (default context and the extra operator/doctor
   contexts), so a late request from one test (e.g. the public profile's scan call) cannot reach the server after the
   next test's reset. Verified: 68/68 on PostgreSQL with `--repeat-each=2` and **zero** FK/server errors in the log.

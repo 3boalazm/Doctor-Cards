@@ -1,4 +1,4 @@
-import { test, expect, login, alertMessage, newUserContext, closeSettled, OPERATOR } from './support/fixtures';
+import { test, expect, login, alertMessage, OPERATOR } from './support/fixtures';
 
 test.describe('P0 · admin authentication, roles and session revocation', () => {
   test('a wrong password is rejected with a visible error and no session', async ({ page }) => {
@@ -19,7 +19,7 @@ test.describe('P0 · admin authentication, roles and session revocation', () => 
     expect((await page.request.get('/api/cards')).status()).toBe(401);
   });
 
-  test('an operator has no owner powers, and disabling the account revokes the live session', async ({ page, browser }) => {
+  test('an operator has no owner powers, and disabling the account revokes the live session', async ({ page, newUserContext }) => {
     await login(page);
     await page.getByRole('button', { name: 'المستخدمون' }).click();
     const form = page.locator('form.team-form');
@@ -31,7 +31,7 @@ test.describe('P0 · admin authentication, roles and session revocation', () => 
     const row = page.locator('.team-row', { hasText: OPERATOR.username });
     await expect(row).toBeVisible();
 
-    const operatorContext = await newUserContext(browser);
+    const operatorContext = await newUserContext();
     const operator = await operatorContext.newPage();
     await login(operator, OPERATOR.username, OPERATOR.password);
     await expect(operator.getByRole('button', { name: 'المستخدمون' })).toHaveCount(0);
@@ -47,6 +47,5 @@ test.describe('P0 · admin authentication, roles and session revocation', () => 
     await operator.getByLabel('كلمة المرور').fill(OPERATOR.password);
     await operator.getByRole('button', { name: 'دخول لوحة الإدارة' }).click();
     await expect(alertMessage(operator)).toBeVisible();
-    await closeSettled(operatorContext);
   });
 });

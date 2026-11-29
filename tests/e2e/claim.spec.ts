@@ -1,4 +1,4 @@
-import { test, expect, login, findCard, alertMessage, newUserContext, closeSettled } from './support/fixtures';
+import { test, expect, login, findCard, alertMessage } from './support/fixtures';
 import type { Page } from '@playwright/test';
 
 async function generateBlankCard(page: Page) {
@@ -20,11 +20,11 @@ async function generateBlankCard(page: Page) {
 const wrongPin = (pin: string) => (pin === '000000' ? '111111' : '000000');
 
 test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
-  test('a doctor cannot claim with a wrong PIN and can with the printed PIN', async ({ page, browser }) => {
+  test('a doctor cannot claim with a wrong PIN and can with the printed PIN', async ({ page, newUserContext }) => {
     await login(page);
     const { pin, token } = await generateBlankCard(page);
 
-    const doctorContext = await newUserContext(browser);
+    const doctorContext = await newUserContext();
     const doctor = await doctorContext.newPage();
     await doctor.goto(`/c/${token}`);
     await expect(doctor.getByRole('heading', { level: 1, name: 'فعّل كارتك التعريفي' })).toBeVisible();
@@ -37,16 +37,15 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
     await doctor.getByLabel('كود التفعيل *').fill(pin);
     await doctor.getByRole('button', { name: /تفعيل الكارت ونشر البروفايل/ }).click();
     await expect(doctor.getByRole('heading', { level: 1, name: /د. مفعّل اختبار/ })).toBeVisible();
-    await closeSettled(doctorContext);
 
     const card = await findCard(page.request, (c) => c.token === token);
     expect(card.status).toBe('ACTIVE');
   });
 
-  test('eight wrong PINs lock the card; the correct PIN is then refused', async ({ page, browser }) => {
+  test('eight wrong PINs lock the card; the correct PIN is then refused', async ({ page, newUserContext }) => {
     await login(page);
     const { pin, token } = await generateBlankCard(page);
-    const doctorContext = await newUserContext(browser);
+    const doctorContext = await newUserContext();
     const attempt = (claimPin: string) => doctorContext.request.post(`/api/cards/${token}/claim`, { data: { doctorNameAr: 'محاولة', consentProfile: true, claimPin } });
     for (let i = 0; i < 8; i++) expect((await attempt(wrongPin(pin))).status(), `wrong attempt ${i + 1}`).toBeGreaterThanOrEqual(400);
 
@@ -57,7 +56,6 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
     await doctor.getByRole('checkbox').last().check();
     await doctor.getByRole('button', { name: /تفعيل الكارت ونشر البروفايل/ }).click();
     await expect(alertMessage(doctor)).toContainText(/قفل/);
-    await closeSettled(doctorContext);
     expect((await findCard(page.request, (c) => c.token === token)).status, 'the card stays unclaimed').toBe('UNCLAIMED');
   });
 });
