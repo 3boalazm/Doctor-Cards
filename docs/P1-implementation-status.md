@@ -1,7 +1,16 @@
 # P1 Implementation Status
 
-**Current milestone:** P1 feature slice A–E implemented on the current branch
-**Production readiness:** Not yet approved for production card issuance. The local UI and Postgres store are implemented, but several operational/security validations remain.
+**Current milestone:** Audit remediation applied — see [audit-remediation.md](./audit-remediation.md) for the item-by-item status.
+**Production readiness:** Code-level P0 gaps from the audit are closed on this branch (activation PIN claim, durable consent evidence, individual admin accounts with roles and a full activity log, profile/print/card lifecycle separation, terminal revoke, scheduled scan retention via Vercel cron, audited print jobs, honest admin environment banner). Production issuance is still **not** approved until the operational checklist in the remediation doc is executed (managed Postgres backups + restore drill, cron verification, physical print proof approval, consent wording review).
+
+### What this branch adds (summary)
+
+- Activation PIN for blank cards — claim is impossible with the QR alone; per-card lockout; PIN shown once at generation and on the print proof.
+- Consent evidence ledger `dc_consent_events` (versioned text, actor, source); withdrawal auto-unpublishes; revoke is terminal.
+- `dc_admins` individual accounts (OWNER/OPERATOR, scrypt), session identity, `dc_audit` append-only activity log, "سجل النشاط" and "المستخدمون" admin views.
+- `profile_status` / `print_status` columns (runtime-migrated), print jobs audited, CSV import (draft-only), analytics view, real pagination, wider search, wizard with publish step.
+- List API no longer returns portrait bytes; print proof is admin-only.
+
 
 ## Delivered in this branch
 

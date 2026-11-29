@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
-import { getCardForPrint, getPublicCard, getUnclaimedCard, updateCard } from '@/lib/store';
-import { verifySession } from '@/lib/auth';
-import { validatePortraitData } from '@/lib/portrait-validation';
-import { sanitizeExtras } from '@/lib/profile-extras';
+import { getAdminCard, getCardForPrint, getPublicCard, getUnclaimedCard, setCardStatus, revokeCard, setDistributionStatus, setPrintStatus, setProfileStatus, updateCardDetails, listConsents } from '@/lib/store';
+import { actorOf, getSession, verifySession } from '@/lib/auth';
+import { sanitizeCardInput } from '@/lib/card-input';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,44 +9,70 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: Request, context: { params: Promise<{ token: string }> }) {
   const { token } = await context.params;
   const mode = new URL(request.url).searchParams.get('mode');
-  if (mode === 'print') {
-    const card = await getCardForPrint(token);
-    if (!card) return NextResponse.json({ error: 'الكارت غير متاح.' }, { status: 404 });
-    return NextResponse.json(card);
+  if (mode === 'print' || mode === 'admin' || mode === 'consents') {
+    if (!verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+    if (mode === 'print') {
+      const card = await getCardForPrint(token);
+      if (!card) return NextResponse.json({ error: 'الكارت غير متاح.' }, { status: 404 });
+      return NextResponse.json(card, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (mode === 'admin') {
+      const card = await getAdminCard(token);
+      if (!card) return NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+      return NextResponse.json(card, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    const card = await getAdminCard(token);
+    if (!card) return NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+    return NextResponse.json(await listConsents(card.id), { headers: { 'Cache-Control': 'no-store' } });
   }
   const unclaimed = await getUnclaimedCard(token);
-  if (unclaimed) return NextResponse.json({ state: 'UNCLAIMED', serial: unclaimed.serial });
+  if (unclaimed) return NextResponse.json({ state: 'UNCLAIMED', serial: unclaimed.serial, pinRequired: unclaimed.pinRequired }, { headers: { 'Cache-Control': 'no-store' } });
   const card = await getPublicCard(token);
   if (!card) return NextResponse.json({ error: 'البروفايل غير متاح حاليًا.' }, { status: 404 });
   const { doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras } = card;
-  return NextResponse.json({ state: 'ACTIVE', doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras, portraitData: card.consentPhoto ? card.portraitData : null });
+  return NextResponse.json({ state: 'ACTIVE', doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras, portraitData: card.consentPhoto ? card.portraitData : null }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ token: string }> }) {
-  if (!verifySession(request)) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+  const session = getSession(request);
+  if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+  const actor = actorOf(session);
   const { token } = await context.params;
   const body = await request.json().catch(() => null);
-  if (!body) return NextResponse.json({ error: 'بيانات غير صالحة.' }, { status: 400 });
+  if (!body || typeof body !== 'object') return NextResponse.json({ error: 'بيانات غير صالحة.' }, { status: 400 });
+
   if (body.action === 'toggle-status') {
-    const updated = await updateCard(token, { status: body.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE' });
-    return updated ? NextResponse.json({ status: updated.status }) : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+    const updated = await setCardStatus(token, body.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE', actor);
+    return updated ? NextResponse.json({ status: updated.status }) : NextResponse.json({ error: 'لا يمكن تغيير حالة هذا الكارت (ملغى أو غير مفعّل).' }, { status: 409 });
   }
   if (body.action === 'toggle-distribution') {
-    const updated = await updateCard(token, { distributionStatus: body.distributionStatus === 'DISTRIBUTED' ? 'DISTRIBUTED' : 'NOT_DISTRIBUTED' });
+    const updated = await setDistributionStatus(token, body.distributionStatus === 'DISTRIBUTED' ? 'DISTRIBUTED' : 'NOT_DISTRIBUTED', actor);
     return updated ? NextResponse.json({ distributionStatus: updated.distributionStatus }) : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
   }
-  if (typeof body.doctorNameAr !== 'string' || !body.doctorNameAr.trim()) return NextResponse.json({ error: 'اسم الطبيب بالعربي مطلوب.' }, { status: 400 });
-  if (!body.consentProfile) return NextResponse.json({ error: 'يلزم تأكيد الموافقة على نشر بيانات البروفايل.' }, { status: 400 });
-  const portrait = body.consentPhoto ? validatePortraitData(body.portraitData) : { ok: true as const, data: null };
-  if (!portrait.ok) return NextResponse.json({ error: portrait.error }, { status: 400 });
-  const cleanUrl = (value: unknown) => { if (!value || typeof value !== 'string') return ''; try { return new URL(value).protocol === 'https:' ? value : ''; } catch { return ''; } };
-  const updated = await updateCard(token, {
-    doctorNameAr: body.doctorNameAr.trim().slice(0, 100), doctorNameEn: String(body.doctorNameEn ?? '').trim().slice(0, 100),
-    specialty: String(body.specialty ?? '').trim().slice(0, 100), phone: String(body.phone ?? '').trim().slice(0, 40),
-    whatsapp: String(body.whatsapp ?? '').trim().slice(0, 40), email: String(body.email ?? '').trim().slice(0, 160),
-    clinicAddress: String(body.clinicAddress ?? '').trim().slice(0, 200), mapsUrl: cleanUrl(body.mapsUrl), website: cleanUrl(body.website),
-    bio: String(body.bio ?? '').trim().slice(0, 500), portraitData: portrait.data, extras: sanitizeExtras(body.extras), edition: body.edition === 'LIMITED' ? 'LIMITED' : body.edition === 'DEMO' ? 'DEMO' : 'STANDARD',
-    consentProfile: true, consentPhoto: Boolean(body.consentPhoto),
-  });
-  return updated ? NextResponse.json(updated) : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+  if (body.action === 'revoke') {
+    const updated = await revokeCard(token, actor);
+    return updated ? NextResponse.json({ status: updated.status }) : NextResponse.json({ error: 'الكارت غير موجود أو أُلغي بالفعل.' }, { status: 404 });
+  }
+  if (body.action === 'set-profile-status') {
+    const desired = body.profileStatus === 'PUBLISHED' ? 'PUBLISHED' : body.profileStatus === 'UNPUBLISHED' ? 'UNPUBLISHED' : 'DRAFT';
+    const result = await setProfileStatus(token, desired, actor);
+    if (!result) return NextResponse.json({ error: 'الكارت غير موجود أو ملغى.' }, { status: 404 });
+    if (!result.ok) return NextResponse.json({ error: 'يلزم الموافقة على نشر بيانات البروفايل قبل النشر.' }, { status: 400 });
+    return NextResponse.json({ profileStatus: result.card.profileStatus });
+  }
+  if (body.action === 'set-print-status') {
+    const desired = body.printStatus === 'PRINTED' ? 'PRINTED' : body.printStatus === 'READY_FOR_PRINT' ? 'READY_FOR_PRINT' : 'NOT_PRINTED';
+    const updated = await setPrintStatus(token, desired, actor);
+    return updated ? NextResponse.json({ printStatus: updated.printStatus }) : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+  }
+
+  const input = sanitizeCardInput(body as Record<string, unknown>);
+  if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400 });
+  const updated = await updateCardDetails(token, input.data, actor);
+  if (!updated.ok) {
+    return updated.reason === 'revoked'
+      ? NextResponse.json({ error: 'هذا الكارت ملغى نهائيًا ولا يمكن تعديله.' }, { status: 409 })
+      : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+  }
+  return NextResponse.json(updated.card);
 }

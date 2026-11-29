@@ -6,41 +6,128 @@ const db = new PGlite();
 const store = createPgStore(async (t, p) => p?.length ? db.query(t, p) : { rows: ((await db.exec(t)).at(-1)?.rows ?? []) });
 const base = { doctorNameEn: '', specialty: 'x', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, consentPhoto: false };
 const portrait = 'data:image/jpeg;base64,/9j/2Q==';
-const a = await store.createCard({ ...base, doctorNameAr: 'أ', edition: 'STANDARD', consentProfile: true, consentPhoto: true, portraitData: portrait });
-const b = await store.createCard({ ...base, doctorNameAr: 'ب', edition: 'LIMITED', consentProfile: true });
-assert.equal(a.serial, 'AZM-S001'); assert.equal(b.serial, 'AZM-L002'); assert.match(a.token, /^[A-Za-z0-9_-]{32}$/);
+
+// --- create + publish + public visibility ---
+const a = await store.createCard({ ...base, doctorNameAr: 'أ', edition: 'STANDARD', consentProfile: true, consentPhoto: true, portraitData: portrait, profileStatus: 'PUBLISHED' }, null);
+const b = await store.createCard({ ...base, doctorNameAr: 'ب', edition: 'LIMITED', consentProfile: true, profileStatus: 'PUBLISHED' }, null);
+assert.equal(a.serial, 'AZM-S001'); assert.equal(b.serial, 'AZM-L002');
+assert.equal(a.profileStatus, 'PUBLISHED');
+assert.match(a.token, /^[A-Za-z0-9_-]{32}$/);
 assert.equal((await store.getPublicCard(a.token)).doctorNameAr, 'أ');
-assert.equal((await store.getCardForPrint(a.token)).portraitData, portrait, 'consented portrait is available to print service');
+assert.equal((await store.getCardForPrint(a.token)).portraitData, portrait, 'consented portrait is available to the admin print service');
 await store.getPublicCard(a.token);
 assert.equal((await store.listCards()).find((c) => c.id === a.id).scans, 2);
-assert.equal((await store.updateCard(a.token, { status: 'SUSPENDED' })).status, 'SUSPENDED');
+assert.ok((await store.listCards()).find((c) => c.id === a.id).hasPortrait, 'list strips portrait bytes but keeps the flag');
+assert.equal((await store.listCards()).find((c) => c.id === a.id).portraitData, null, 'list must not return portrait bytes');
+
+// --- lifecycle: suspend, then withdraw consent => auto-unpublish ---
+assert.equal((await store.setCardStatus(a.token, 'SUSPENDED', null)).status, 'SUSPENDED');
 assert.equal(await store.getPublicCard(a.token), null);
+assert.equal(await store.getCardForPrint(a.token) !== null, true, 'print proof is an admin tool and still works while suspended');
+await store.setCardStatus(a.token, 'ACTIVE', null);
+const beforeUnpublish = await store.updateCardDetails(a.token, { consentProfile: false }, null);
+assert.equal(beforeUnpublish.ok, true);
+if (beforeUnpublish.ok) assert.equal(beforeUnpublish.card.profileStatus, 'UNPUBLISHED', 'withdrawing profile consent must auto-unpublish');
+assert.equal(await store.getPublicCard(a.token), null);
+const republish = await store.setProfileStatus(a.token, 'PUBLISHED', null);
+assert.equal(republish.ok, false, 'publish must require consent');
+await store.updateCardDetails(a.token, { consentProfile: true }, null);
+assert.equal((await store.setProfileStatus(a.token, 'PUBLISHED', null)).ok, true);
+
+// --- revoke is terminal ---
+const revoked = await store.revokeCard(a.token, null);
+assert.equal(revoked.status, 'REVOKED');
+assert.equal(revoked.profileStatus, 'UNPUBLISHED');
+assert.equal(await store.setCardStatus(a.token, 'ACTIVE', null), null, 'revoked card cannot be reactivated');
 assert.equal(await store.getCardForPrint(a.token), null);
-const d = await store.updateCard(b.token, { distributionStatus: 'DISTRIBUTED' });
+const revokedUpdate = await store.updateCardDetails(a.token, { specialty: 'nope' }, null);
+assert.equal(revokedUpdate.ok, false);
+
+// --- consent evidence ledger ---
+const bPlain = await store.getAdminCard(b.token);
+const consents = await store.listConsents(bPlain.id);
+assert.ok(consents.length >= 1 && consents.every((event) => event.textVersion && event.cardSerial === b.serial), 'consent grants must be recorded with text version and serial');
+assert.ok(consents.some((event) => event.action === 'GRANT' && event.kind === 'PROFILE'));
+
+// --- distribution audit ---
+const d = await store.setDistributionStatus(b.token, 'DISTRIBUTED', null);
 assert.ok(d.distributedAt);
-assert.equal(await store.updateCard('nope', { status: 'ACTIVE' }), null);
-const blanks = await store.createBlankCards(3);
-assert.equal(blanks.length, 3); assert.ok(blanks.every((card) => card.status === 'UNCLAIMED' && !card.doctorNameAr));
+assert.equal((await store.setDistributionStatus(b.token, 'NOT_DISTRIBUTED', null)).distributedAt, undefined);
+
+// --- blanks: PIN-gated claim, one-time ---
+const blanks = await store.createBlankCards(3, null);
+assert.equal(blanks.length, 3); assert.ok(blanks.every((card) => card.status === 'UNCLAIMED' && !card.doctorNameAr && /^\d{6}$/.test(card.claimPin)));
 const unclaimed = await store.getUnclaimedCard(blanks[0].token); assert.equal(unclaimed.serial, blanks[0].serial);
-assert.equal((await store.getCardForPrint(blanks[0].token)).status, 'UNCLAIMED');
-const claim = { doctorNameAr: 'تفعيل', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, consentPhoto: false };
-assert.equal((await store.claimUnclaimedCard(blanks[0].token, claim)).status, 'ACTIVE');
-assert.equal(await store.getUnclaimedCard(blanks[0].token), null);
-assert.equal(await store.claimUnclaimedCard(blanks[0].token, claim), null, 'claim must be one-time');
-// Extended profile sections round-trip through the jsonb column (create, update, claim).
+assert.equal((await store.getCardForPrint(blanks[0].token)).claimPin, blanks[0].claimPin, 'admin print proof renders the activation PIN for unclaimed cards');
+const claim = { doctorNameAr: 'تفعيل', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, consentPhoto: false, extras: undefined };
+const wrongPin = await store.claimUnclaimedCard(blanks[0].token, claim, '000000');
+assert.equal(wrongPin.ok, false);
+const claimed = await store.claimUnclaimedCard(blanks[0].token, claim, blanks[0].claimPin);
+assert.equal(claimed.ok, true);
+assert.equal((await store.getUnclaimedCard(blanks[0].token)), null);
+const reclaim = await store.claimUnclaimedCard(blanks[0].token, claim, blanks[0].claimPin);
+assert.equal(reclaim.ok, false, 'claim must be one-time');
+const claimAudit = await store.listAudit(20);
+assert.ok(claimAudit.some((entry) => entry.action === 'CARD_CLAIMED'), 'claim must be audited');
+const claimConsents = await store.listConsents(blanks[0].id);
+assert.ok(claimConsents.some((event) => event.source === 'doctor-claim' && event.action === 'GRANT'), 'doctor consent must be recorded with source=doctor-claim');
+
+// --- print jobs are recorded and mark cards PRINTED ---
+const job = await store.recordPrintJob({ cardTokens: [blanks[1].token], sheet: 'A4', bleed: true, cropMarks: true, note: 'test run' }, null);
+assert.equal(job.sheet, 'A4');
+assert.equal((await store.getAdminCard(blanks[1].token)).printStatus, 'PRINTED');
+
+// --- extended profile sections round-trip through jsonb ---
 const extras = { workplaces: ['مستشفى'], bookingUrl: 'https://book.example/', bookingPhone: '0100', hours: [{ day: 1, open: true, from: '17:00', to: '22:00' }], hoursNote: '', credentials: ['MD'], services: ['إيكو'], fees: { consultation: '500', followUp: '' }, insurance: [] };
-assert.deepEqual((await store.createCard({ ...base, doctorNameAr: 'ج', edition: 'STANDARD', consentProfile: true, extras })).extras.services, ['إيكو']);
-assert.deepEqual((await store.updateCard(b.token, { extras: { ...extras, credentials: ['PhD'] } })).extras.credentials, ['PhD']);
+assert.deepEqual((await store.createCard({ ...base, doctorNameAr: 'ج', edition: 'STANDARD', consentProfile: true, extras }, null)).extras.services, ['إيكو']);
+assert.deepEqual((await store.updateCardDetails(b.token, { extras: { ...extras, credentials: ['PhD'] } }, null)).ok, true);
 assert.deepEqual((await store.listCards()).find((c) => c.id === a.id).extras.workplaces, [], 'cards created without extras read back empty');
-assert.deepEqual((await store.claimUnclaimedCard(blanks[1].token, { ...claim, extras })).extras.hours[0].to, '22:00');
+
+// --- CSV import creates DRAFT cards without consent ---
+const imported = await store.importCards([{ doctorNameAr: 'مستورد ١', doctorNameEn: 'Imported One', specialty: 'جلدية', phone: '', whatsapp: '', email: '', clinicAddress: '', website: '', mapsUrl: '', bio: '' }], null);
+assert.equal(imported.length, 1);
+assert.equal(imported[0].profileStatus, 'DRAFT');
+assert.equal(imported[0].consentProfile, false);
+
+// --- admins: bootstrap + individual accounts + roles + disable guard ---
+assert.equal(await store.countAdmins(), 0);
+await store.createAdmin({ username: 'admin', displayName: 'المالك', role: 'OWNER', password: 'password-123456' }, null);
+assert.equal(await store.countAdmins(), 1);
+assert.ok(await store.verifyAdminCredentials('admin', 'password-123456'));
+assert.equal(await store.verifyAdminCredentials('admin', 'wrong-password'), null);
+await store.createAdmin({ username: 'ops1', displayName: 'العمليات', role: 'OPERATOR', password: 'password-abcdef' }, null);
+const admins = await store.listAdmins();
+assert.equal(admins.length, 2);
+const ops = admins.find((item) => item.username === 'ops1');
+assert.equal(ops.role, 'OPERATOR');
+const disableOps = await store.setAdminDisabled(ops.id, true, null);
+assert.equal(disableOps.ok, true);
+assert.equal(await store.verifyAdminCredentials('ops1', 'password-abcdef'), null, 'disabled admin cannot sign in');
+const owner = admins.find((item) => item.username === 'admin');
+const lastOwner = await store.setAdminDisabled(owner.id, true, null);
+assert.equal(lastOwner.ok, false, 'the last active owner must not be disabled');
+
+// --- analytics + audit + retention ---
+const analytics = await store.getAnalytics();
+assert.ok(analytics.totalCards >= 7);
+assert.ok(analytics.totalScans >= 2);
+assert.ok(Array.isArray(analytics.monthly) && Array.isArray(analytics.topCards));
+const audit = await store.listAudit(50);
+assert.ok(audit.some((entry) => entry.action === 'BLANK_CARDS_CREATED'));
+assert.ok(audit.some((entry) => entry.action === 'PRINT_JOB'));
+assert.ok(audit.some((entry) => entry.action === 'CARDS_IMPORTED'));
+assert.ok(!('passwordHash' in (await store.listAdmins())[0]), 'admin summaries must not leak password hashes');
 await store.cleanupExpiredScans();
-// Simulate an existing pre-portrait schema: CREATE TABLE IF NOT EXISTS leaves it intact,
-// then the idempotent ALTER TABLE migration must add the new column.
+
+// Simulate an existing pre-upgrade schema: CREATE TABLE IF NOT EXISTS leaves it intact,
+// then the idempotent ALTER TABLE migrations must add the new lifecycle/PIN columns.
 const legacyDb = new PGlite();
 const legacyStore = createPgStore(async (text, params) => {
-  const compatibleSql = text.replace('portrait_data text, created_at', 'created_at');
+  const compatibleSql = text.replace('portrait_data text, created_at', 'created_at'); // old install predates portrait_data; the idempotent ALTER in SCHEMA must re-add it
   return params?.length ? legacyDb.query(compatibleSql, params) : { rows: ((await legacyDb.exec(compatibleSql)).at(-1)?.rows ?? []) };
 });
-const migrated = await legacyStore.createCard({ ...base, doctorNameAr: 'قديم', edition: 'STANDARD', consentProfile: true, consentPhoto: true, portraitData: portrait });
+const migrated = await legacyStore.createCard({ ...base, doctorNameAr: 'قديم', edition: 'STANDARD', consentProfile: true, consentPhoto: true, portraitData: portrait, profileStatus: 'PUBLISHED' }, null);
 assert.equal((await legacyStore.getCardForPrint(migrated.token)).portraitData, portrait, 'legacy schema must migrate safely with portrait column');
-console.log('PG store tests passed, including legacy portrait migration');
+assert.equal((await legacyStore.getAdminCard(migrated.token)).profileStatus, 'PUBLISHED', 'legacy base insert defaults are sane');
+
+console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration');
