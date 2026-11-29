@@ -1,5 +1,4 @@
-import { test, expect, login, findCard, alertMessage } from './support/fixtures';
-import { E2E } from './support/env';
+import { test, expect, login, findCard, alertMessage, newUserContext, closeSettled } from './support/fixtures';
 import type { Page } from '@playwright/test';
 
 async function generateBlankCard(page: Page) {
@@ -25,7 +24,7 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
     await login(page);
     const { pin, token } = await generateBlankCard(page);
 
-    const doctorContext = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG' });
+    const doctorContext = await newUserContext(browser);
     const doctor = await doctorContext.newPage();
     await doctor.goto(`/c/${token}`);
     await expect(doctor.getByRole('heading', { level: 1, name: 'فعّل كارتك التعريفي' })).toBeVisible();
@@ -38,7 +37,7 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
     await doctor.getByLabel('كود التفعيل *').fill(pin);
     await doctor.getByRole('button', { name: /تفعيل الكارت ونشر البروفايل/ }).click();
     await expect(doctor.getByRole('heading', { level: 1, name: /د. مفعّل اختبار/ })).toBeVisible();
-    await doctorContext.close();
+    await closeSettled(doctorContext);
 
     const card = await findCard(page.request, (c) => c.token === token);
     expect(card.status).toBe('ACTIVE');
@@ -47,7 +46,7 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
   test('eight wrong PINs lock the card; the correct PIN is then refused', async ({ page, browser }) => {
     await login(page);
     const { pin, token } = await generateBlankCard(page);
-    const doctorContext = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG' });
+    const doctorContext = await newUserContext(browser);
     const attempt = (claimPin: string) => doctorContext.request.post(`/api/cards/${token}/claim`, { data: { doctorNameAr: 'محاولة', consentProfile: true, claimPin } });
     for (let i = 0; i < 8; i++) expect((await attempt(wrongPin(pin))).status(), `wrong attempt ${i + 1}`).toBeGreaterThanOrEqual(400);
 
@@ -58,7 +57,7 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
     await doctor.getByRole('checkbox').last().check();
     await doctor.getByRole('button', { name: /تفعيل الكارت ونشر البروفايل/ }).click();
     await expect(alertMessage(doctor)).toContainText(/قفل/);
-    await doctorContext.close();
+    await closeSettled(doctorContext);
     expect((await findCard(page.request, (c) => c.token === token)).status, 'the card stays unclaimed').toBe('UNCLAIMED');
   });
 });

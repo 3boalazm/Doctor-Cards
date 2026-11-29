@@ -25,6 +25,7 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: ci-throwaway-not-a-secret
+          POSTGRES_DB: doctor_cards_e2e # the only database name the suite accepts (it is wiped before every test)
         ports:
           - 5432:5432
         options: >-
@@ -33,7 +34,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      E2E_DATABASE_URL: postgres://postgres:ci-throwaway-not-a-secret@127.0.0.1:5432/postgres
+      E2E_DATABASE_URL: postgres://postgres:ci-throwaway-not-a-secret@127.0.0.1:5432/doctor_cards_e2e
       NEXT_TELEMETRY_DISABLED: '1'
       CI: 'true'
     steps:

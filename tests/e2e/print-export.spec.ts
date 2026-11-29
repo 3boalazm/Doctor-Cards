@@ -29,14 +29,27 @@ test.describe('P1 · print lifecycle and CSV export', () => {
 
   test('CSV export neutralises spreadsheet formulas', async ({ page }) => {
     await login(page);
-    const payload = '=HYPERLINK("http://evil.example","x")';
-    await createCard(page.request, { doctorNameAr: payload, specialty: '+SUM(1,1)', consentProfile: false, publish: false });
+    // Every spreadsheet formula trigger (= + - @), also behind leading tab / carriage return / spaces.
+    const payloads = [
+      { doctorNameAr: '=HYPERLINK("http://evil.example","x")', specialty: '+SUM(1,1)' },
+      { doctorNameAr: '-2+3+cmd|"/C calc"!A0', specialty: '@SUM(1,1)' },
+      { doctorNameAr: '\t=1+1', specialty: '\r=2+2' },
+      { doctorNameAr: '  =3+3', specialty: 'آمن' },
+    ];
+    for (const payload of payloads) await createCard(page.request, { ...payload, consentProfile: false, publish: false });
     await page.reload();
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'تصدير CSV' }).click();
     const csv = await readDownload(await downloadPromise);
-    expect(csv).toContain(`'=HYPERLINK`);
-    expect(csv).toContain(`'+SUM(1,1)`);
-    for (const line of csv.split(/\r?\n/)) for (const cell of line.split(',')) expect(cell.replace(/^"/, ''), `unescaped formula cell: ${cell}`).not.toMatch(/^[=+\-@]/);
+    const dangerous = /^[\t\r ]*[=+\-@]/;
+    // Inputs may be trimmed by the API; compare against what was actually stored.
+    const stored = new Set<string>();
+    const body = await (await page.request.get('/api/cards')).json();
+    for (const card of (Array.isArray(body) ? body : body.cards ?? []) as { doctorNameAr: string; specialty: string }[]) { stored.add(card.doctorNameAr); stored.add(card.specialty); }
+    const triggers = [...stored].filter((value) => dangerous.test(value));
+    expect(triggers.length, 'formula payloads reached the store').toBeGreaterThanOrEqual(4);
+    for (const value of triggers) expect(csv, `${JSON.stringify(value)} must be exported as text`).toContain(`"'${value.replaceAll('"', '""')}"`);
+    // No quoted cell may start (after optional whitespace/control characters) with a formula trigger.
+    for (const match of csv.matchAll(/"((?:[^"]|"")*)"/g)) expect(match[1], `unescaped formula cell: ${JSON.stringify(match[1])}`).not.toMatch(dangerous);
   });
 });

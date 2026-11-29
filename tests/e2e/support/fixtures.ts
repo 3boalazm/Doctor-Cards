@@ -1,9 +1,12 @@
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test as base, expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import pg from 'pg';
 import { E2E } from './env';
+
+/** Tables that describe the schema, not test data — never wiped (dc_schema_migrations arrives with versioned migrations). */
+const KEEP_TABLES = ['dc_schema_migrations'];
 
 /** Wipes all application data so every test starts from a known, empty state (the OWNER is re-bootstrapped on login). */
 export async function resetStore() {
@@ -11,8 +14,10 @@ export async function resetStore() {
     const client = new pg.Client({ connectionString: E2E.databaseUrl });
     await client.connect();
     try {
+      const { rows } = await client.query(`SELECT current_database() AS db`);
+      if (rows[0].db !== new URL(E2E.databaseUrl).pathname.slice(1)) throw new Error(`Connected to unexpected database ${rows[0].db}`);
       await client.query(`DO $$ DECLARE r record; BEGIN
-        FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'dc\\_%' LOOP
+        FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'dc\\_%' AND tablename <> ALL ($keep$${'{' + KEEP_TABLES.join(',') + '}'}$keep$::text[]) LOOP
           EXECUTE format('TRUNCATE %I CASCADE', r.tablename);
         END LOOP; END $$;`);
     } finally { await client.end(); }
@@ -21,8 +26,47 @@ export async function resetStore() {
   }
 }
 
+/**
+ * Counts in-flight requests of a browser context and waits for them to finish. Used before a context closes so a
+ * request from one test (e.g. the public profile's scan call) can never reach the server after the next test's reset.
+ */
+function trackInflight(context: BrowserContext) {
+  let inflight = 0;
+  context.on('request', () => { inflight += 1; });
+  const done = () => { inflight = Math.max(0, inflight - 1); };
+  context.on('requestfinished', done);
+  context.on('requestfailed', done);
+  return async () => {
+    const deadline = Date.now() + 15_000;
+    let quietSince = Date.now();
+    while (Date.now() < deadline) {
+      if (inflight > 0) quietSince = Date.now();
+      else if (Date.now() - quietSince >= 300) return; // no request for 300 ms
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`requests still in flight after 15 s (${inflight})`);
+  };
+}
+const settlers = new WeakMap<BrowserContext, () => Promise<void>>();
+/** Opens an extra, isolated browser context (another user) whose requests are settled before it closes. */
+export async function newUserContext(browser: Browser) {
+  const context = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+  settlers.set(context, trackInflight(context));
+  return context;
+}
+export async function closeSettled(context: BrowserContext) {
+  await settlers.get(context)?.();
+  await context.close();
+}
+
 export const test = base.extend<{ cleanStore: void }>({
+  // Runs first (auto) and is torn down last, after `context` below has settled its requests.
   cleanStore: [async ({}, use) => { await resetStore(); await use(); }, { auto: true }],
+  context: async ({ context }, use) => {
+    const settle = trackInflight(context);
+    await use(context);
+    await settle();
+  },
 });
 export { expect };
 

@@ -3,10 +3,14 @@
 import path from 'node:path';
 
 const port = Number(process.env.E2E_PORT || 3217);
+/** The only database name the suite will ever connect to — it is wiped before every test. */
+export const E2E_DATABASE_NAME = 'doctor_cards_e2e';
 const databaseUrl = process.env.E2E_DATABASE_URL || '';
 if (databaseUrl) {
-  const host = new URL(databaseUrl).hostname;
-  if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)) throw new Error('E2E_DATABASE_URL must point at a local, throwaway PostgreSQL.');
+  const url = new URL(databaseUrl);
+  if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname)) throw new Error('E2E_DATABASE_URL must point at a local, throwaway PostgreSQL.');
+  // localhost alone is not proof of a throwaway database (it could be a developer's real local DB): require the dedicated name.
+  if (decodeURIComponent(url.pathname.replace(/^\//, '')) !== E2E_DATABASE_NAME) throw new Error(`E2E_DATABASE_URL must use the dedicated test database "${E2E_DATABASE_NAME}"; refusing to wipe "${url.pathname.slice(1) || '(default)'}".`);
 }
 
 export const E2E = {

@@ -1,5 +1,4 @@
-import { test, expect, login, alertMessage, OPERATOR } from './support/fixtures';
-import { E2E } from './support/env';
+import { test, expect, login, alertMessage, newUserContext, closeSettled, OPERATOR } from './support/fixtures';
 
 test.describe('P0 · admin authentication, roles and session revocation', () => {
   test('a wrong password is rejected with a visible error and no session', async ({ page }) => {
@@ -32,7 +31,7 @@ test.describe('P0 · admin authentication, roles and session revocation', () => 
     const row = page.locator('.team-row', { hasText: OPERATOR.username });
     await expect(row).toBeVisible();
 
-    const operatorContext = await browser.newContext({ baseURL: E2E.baseURL, locale: 'ar-EG' });
+    const operatorContext = await newUserContext(browser);
     const operator = await operatorContext.newPage();
     await login(operator, OPERATOR.username, OPERATOR.password);
     await expect(operator.getByRole('button', { name: 'المستخدمون' })).toHaveCount(0);
@@ -48,6 +47,6 @@ test.describe('P0 · admin authentication, roles and session revocation', () => 
     await operator.getByLabel('كلمة المرور').fill(OPERATOR.password);
     await operator.getByRole('button', { name: 'دخول لوحة الإدارة' }).click();
     await expect(alertMessage(operator)).toBeVisible();
-    await operatorContext.close();
+    await closeSettled(operatorContext);
   });
 });

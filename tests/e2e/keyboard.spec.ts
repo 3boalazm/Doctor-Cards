@@ -71,6 +71,42 @@ test.describe('P1 · keyboard, focus and dialog management', () => {
     await expect(page.getByRole('dialog')).toBeHidden();
   });
 
+  test('public share sheet takes focus, traps Tab, closes on Escape and returns focus', async ({ page }) => {
+    await login(page);
+    const card = await createCard(page.request, { ...RICH_PROFILE });
+    await page.goto(`/c/${card.token}`);
+    const share = page.getByRole('button', { name: 'شارك البروفايل' });
+    await share.focus();
+    await page.keyboard.press('Enter');
+    const sheet = page.getByRole('dialog', { name: /شارك البروفايل/ });
+    await expect(sheet).toBeVisible();
+    expect(await activeInside(page, '.profile-sheet'), 'focus moves into the share sheet').toBe(true);
+    for (let i = 0; i < 15; i++) {
+      await page.keyboard.press(i % 3 === 2 ? 'Shift+Tab' : 'Tab');
+      expect(await activeInside(page, '.profile-sheet'), `key #${i + 1} stays inside the sheet`).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await expect(share, 'focus returns to the share button').toBeFocused();
+  });
+
+  test('QR dialog traps Tab and returns focus to its row button', async ({ page }) => {
+    await login(page);
+    await createCard(page.request, { ...RICH_PROFILE });
+    await page.reload();
+    const opener = page.getByRole('button', { name: 'عرض QR' }).first();
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab');
+      expect(await activeInside(page, '[role="dialog"]'), `Tab #${i + 1} stays inside the QR dialog`).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
   test('public profile language switch works from the keyboard and exposes its state', async ({ page }) => {
     await login(page);
     const card = await createCard(page.request, { ...RICH_PROFILE });

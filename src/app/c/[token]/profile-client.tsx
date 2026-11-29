@@ -5,6 +5,7 @@ import { AtSign, BadgeCheck, CalendarCheck, Check, Clock3, ContactRound, Copy, G
 import './profile.css';
 import ClaimForm from './claim-form';
 import MedicalLineArt from '@/components/medical-line-art';
+import { useDialog } from '@/components/use-dialog';
 import { DAY_ORDER, clinicNow, emptyExtras, openStatus, type ProfileExtras } from '@/lib/profile-extras';
 
 type Profile = { state?: 'ACTIVE' | 'UNCLAIMED'; serial?: string; doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string; clinicAddress: string; mapsUrl: string; website: string; bio: string; portraitData?: string | null; extras?: Partial<ProfileExtras> };
@@ -71,10 +72,9 @@ export default function ProfileClient({ token }: { token: string }) {
   useEffect(() => {
     if (!sheetOpen) return;
     if (!qrData) void import('qrcode').then(({ default: QR }) => QR.toDataURL(location.href, { margin: 1, width: 520, errorCorrectionLevel: 'M', color: { dark: '#0b1622', light: '#ffffff' } })).then(setQrData).catch(() => { /* QR is a convenience; link actions still work */ });
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setSheetOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   }, [sheetOpen, qrData]);
+  // Share sheet: focus moves in, Tab is trapped, Escape closes, focus returns to the share button.
+  const sheetRef = useDialog<HTMLDivElement>(sheetOpen, () => setSheetOpen(false));
   useEffect(() => { const id = window.setInterval(() => setTick((value) => value + 1), 60_000); return () => window.clearInterval(id); }, []); // keeps "open now" current
   useEffect(() => {
     try { const remembered = localStorage.getItem('doctor-card-locale'); if (remembered === 'en' || remembered === 'ar') setLocale(remembered); } catch { /* private browsing */ }
@@ -218,7 +218,7 @@ export default function ProfileClient({ token }: { token: string }) {
       <button type="button" className="dock-share" onClick={() => setSheetOpen(true)} aria-label={s.shareTitle} title={s.shareTitle} aria-haspopup="dialog"><QrCode size={19}/></button>
     </div>
     {sheetOpen && <div className="profile-sheet-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSheetOpen(false); }}>
-      <div className="profile-sheet" role="dialog" aria-modal="true" aria-labelledby="share-sheet-title">
+      <div ref={sheetRef} className="profile-sheet" role="dialog" aria-modal="true" aria-labelledby="share-sheet-title">
         <button type="button" className="sheet-close" onClick={() => setSheetOpen(false)} aria-label={s.close}><X size={18}/></button>
         <h2 id="share-sheet-title">{s.shareTitle}</h2>
         <p>{s.shareHint}</p>
