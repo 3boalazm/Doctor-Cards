@@ -86,8 +86,31 @@ test.describe('P0 · Phase 6B — scan retention', () => {
       expect(await scans(cardId), 'no deletion without a recorded STARTED run').toEqual({ expired: 2, recent: 1 });
     } finally {
       await sql(`DROP TRIGGER IF EXISTS e2e_fault_start ON dc_retention_runs`);
+      await sql(`DROP FUNCTION IF EXISTS e2e_fault()`);
     }
     expect(await runs()).toEqual([]);
+  });
+
+  test('when the result cannot be recorded after a successful deletion, the API says so and the run surfaces as stuck', async ({ page }) => {
+    await login(page);
+    const cardId = await seedCardWithScans(page.request);
+    // Only the STARTED → SUCCEEDED update is refused; STARTED insert and the deletion itself work.
+    await sql(`CREATE OR REPLACE FUNCTION e2e_fault_success() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'SUCCEEDED' THEN RAISE EXCEPTION 'e2e injected fault'; END IF; RETURN NEW; END $$`);
+    await sql(`CREATE TRIGGER e2e_fault_finish BEFORE UPDATE ON dc_retention_runs FOR EACH ROW EXECUTE FUNCTION e2e_fault_success()`);
+    try {
+      const response = await page.request.post(cron('/api/cron/scan-retention'), { headers: bearer });
+      expect(response.status(), 'never a silent success').toBe(500);
+      expect(await response.json()).toMatchObject({ ok: false, resultRecorded: false, deleted: 2 });
+    } finally {
+      await sql(`DROP TRIGGER IF EXISTS e2e_fault_finish ON dc_retention_runs`);
+      await sql(`DROP FUNCTION IF EXISTS e2e_fault_success()`);
+    }
+    expect(await scans(cardId), 'the deletion itself happened').toEqual({ expired: 0, recent: 1 });
+    expect(await runs()).toEqual([expect.objectContaining({ status: 'STARTED', dry_run: false, affected: null })]);
+    await sql(`UPDATE dc_retention_runs SET started_at = now() - interval '20 minutes' WHERE status = 'STARTED'`);
+    expect(await status(page.request)).toMatchObject({ lastFailureKind: 'stuck', stale: true });
+    await page.goto(E2E.cronBaseURL);
+    await expect(warning(page)).toContainText('تشغيل بدأ ولم يُسجَّل انتهاؤه');
   });
 
   test('a failed deletion is recorded as FAILED, reported on the dashboard, and cleared by the next good run', async ({ page }) => {
@@ -101,6 +124,7 @@ test.describe('P0 · Phase 6B — scan retention', () => {
       expect(await response.json()).toMatchObject({ ok: false, failureRecorded: true, auditRecorded: true });
     } finally {
       await sql(`DROP TRIGGER IF EXISTS e2e_fault_delete ON dc_scans`);
+      await sql(`DROP FUNCTION IF EXISTS e2e_fault()`);
     }
     expect(await scans(cardId), 'the failed run deleted nothing').toEqual({ expired: 2, recent: 1 });
     const [failed] = await runs();

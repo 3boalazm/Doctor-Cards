@@ -70,7 +70,7 @@ Local results (Chromium): 34/34 on the JSON store; 68/68 on PostgreSQL 17 with `
 Builds on PR #6 (migration 2 · `dc_retention_runs`, `runRetention`, `/api/status` retention block). Playwright starts **two
 servers on the same isolated store**: the primary one has no `CRON_SECRET` (like Production today), the second one
 (`E2E.cronBaseURL`) has a synthetic secret. Seeding and fault injection use direct SQL on `doctor_cards_e2e`; injected
-triggers are always dropped in `finally`. The specs skip without `E2E_DATABASE_URL` (CI provides PostgreSQL).
+triggers and their functions are always dropped in `finally`. The specs skip without `E2E_DATABASE_URL` (CI provides PostgreSQL).
 
 | Scenario | Proven |
 |---|---|
@@ -78,8 +78,9 @@ triggers are always dropped in `finally`. The specs skip without `E2E_DATABASE_U
 | No `CRON_SECRET` | without credentials, with the would-be secret, `Bearer ` and `Bearer undefined` → 401; where a secret exists, wrong / longer / scheme-less → 401; nothing recorded; dashboard says the schedule cannot run |
 | STARTED not recordable | trigger makes the `dc_retention_runs` insert fail → 500, expired scans untouched, no run rows |
 | Deletion fails | trigger makes `DELETE FROM dc_scans` fail → 500 with `failureRecorded: true`; `FAILED` row with the error; status `lastFailureKind: failed`; dashboard "فشل آخر تشغيل"; the next good run deletes and **clears** the warning |
+| Result not recordable | the deletion succeeds but the STARTED → SUCCEEDED update is refused → 500 with `resultRecorded: false, deleted: 2`; the run stays `STARTED` and, once older than 15 min, status/dashboard report it as **stuck** |
 | Stuck | a run `STARTED` 20 min ago after an older success → status `stuck`, dashboard "تشغيل بدأ ولم يُسجَّل انتهاؤه" |
 | Unavailable | run table unreadable → status `{ unavailable: true, stale: true }`, dashboard "تعذر قراءة حالة…" (table restored in `finally`) |
 | Admin trigger | signed-in admin dry run is recorded with trigger `admin` |
 
-Local: 82/82 on PostgreSQL 17 with `--repeat-each=2` (41 tests), zero FK/server errors; JSON store 34 passed + 7 skipped.
+Local: 84/84 on PostgreSQL 17 with `--repeat-each=2` (42 tests), zero FK/server errors; JSON store 34 passed + 8 skipped.
