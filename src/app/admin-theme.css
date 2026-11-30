@@ -446,3 +446,15 @@ body:has(.app-shell),body:has(.login-screen){background:var(--a-bg)}
   .app-shell .card-panel-facts{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
   .app-shell .row-open-text b,.app-shell .row-open-text small{max-width:150px}
 }
+.app-shell .card-panel-bookings{margin:0 0 16px;padding:12px;border-radius:14px;background:var(--a-surface);border:1px solid var(--a-edge)}
+.app-shell .card-panel-bookings h3{margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--a-text)}
+.app-shell .card-panel-bookings h3 span{color:var(--a-text-3);font-weight:500}
+.app-shell .card-panel-bookings .muted{margin:0;font-size:12px;color:var(--a-text-3)}
+.app-shell .card-panel-bookings ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.app-shell .card-panel-bookings li{display:grid;gap:4px;padding:9px 10px;border-radius:11px;background:var(--a-surface-2)}
+.app-shell .card-panel-bookings li>div{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px}
+.app-shell .card-panel-bookings li b{color:var(--a-text);font-weight:600}
+.app-shell .card-panel-bookings li small{color:var(--a-text-3);font-size:11px}
+.app-shell .card-panel-bookings .booking-when{color:var(--a-text-2)}
+.app-shell .card-panel-bookings .booking-when a{color:var(--a-accent);text-decoration:none;font-weight:600}
+.app-shell .card-panel-bookings .booking-note{display:block}

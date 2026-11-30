@@ -135,6 +135,27 @@ try {
   assert.equal((await fetch(`${base}/api/cards/${doomed.token}?mode=admin`, { headers: { cookie } })).status, 404, 'the deleted card is gone');
   assert.ok(!(await (await fetch(`${base}/api/cards`, { headers: { cookie } })).json()).some((item) => item.token === doomed.token), 'and no longer listed');
   assert.equal((await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE', headers, body: JSON.stringify({ confirmSerial: doomed.serial }) })).status, 404);
+  // Patient booking requests (public POST, admin GET).
+  const everyDay = [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: true, from: '00:00', to: '23:30' }));
+  const clinicResponse = await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'عيادة حجز اختبار', specialty: 'اختبار', edition: 'DEMO', consentProfile: true, publish: true, extras: { hours: everyDay } }) });
+  assert.equal(clinicResponse.status, 201);
+  const clinic = await clinicResponse.json(); createdTokens.push(clinic.token);
+  const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() + 24 * 3600_000));
+  const bookingBody = { patientName: 'مريض تجريبي', patientPhone: '01012345678', date: tomorrow, time: '12:00', note: '', consent: true };
+  const bookingIp = { 'content-type': 'application/json', 'x-forwarded-for': `198.51.100.${Math.floor(Math.random() * 200)}` };
+  assert.equal((await fetch(`${base}/api/cards/${clinic.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify({ ...bookingBody, consent: false }) })).status, 400, 'booking without consent is refused');
+  assert.equal((await fetch(`${base}/api/cards/${clinic.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify({ ...bookingBody, time: '12:10' }) })).status, 400, 'a time outside the slots is refused');
+  const booked = await fetch(`${base}/api/cards/${clinic.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify(bookingBody) });
+  assert.equal(booked.status, 201, 'a valid booking request is accepted');
+  const bookedBody = await booked.json();
+  assert.match(bookedBody.code, /^BK-/); assert.equal(bookedBody.date, tomorrow);
+  const unpublished = await (await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'مسودة بدون حجز', specialty: 'اختبار', edition: 'DEMO', extras: { hours: everyDay } }) })).json(); createdTokens.push(unpublished.token);
+  assert.equal((await fetch(`${base}/api/cards/${unpublished.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify(bookingBody) })).status, 404, 'no bookings on unpublished cards');
+  assert.equal((await fetch(`${base}/api/cards/${clinic.token}/bookings`)).status, 401, 'booking list is admin-only');
+  const bookingList = await (await fetch(`${base}/api/cards/${clinic.token}/bookings`, { headers: { cookie } })).json();
+  assert.ok(bookingList.some((b) => b.code === bookedBody.code && b.patientPhone === '01012345678'), 'admin sees the request');
+  for (let i = 0; i < 5; i += 1) await fetch(`${base}/api/cards/${clinic.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify({ ...bookingBody, consent: false }) });
+  assert.equal((await fetch(`${base}/api/cards/${clinic.token}/bookings`, { method: 'POST', headers: bookingIp, body: JSON.stringify(bookingBody) })).status, 429, 'booking spam is throttled');
   const disableOperator = await fetch(`${base}/api/admins`, { method: 'PATCH', headers, body: JSON.stringify({ id: operator.id, disabled: true }) });
   assert.equal(disableOperator.status, 200);
   const operatorAfter = await fetch(`${base}/api/cards`, { headers: { cookie: operatorCookie } });

@@ -28,6 +28,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   CARD_REACTIVATED: 'إعادة تفعيل الكارت',
   CARD_REVOKED: 'إلغاء الكارت نهائيًا',
   CARD_DELETED: 'حذف الكارت نهائيًا',
+  BOOKING_REQUESTED: 'طلب حجز من مريض',
   PROFILE_PUBLISHED: 'نشر البروفايل',
   PROFILE_UNPUBLISHED: 'إلغاء نشر البروفايل',
   PROFILE_DRAFTED: 'نقل البروفايل إلى مسودة',

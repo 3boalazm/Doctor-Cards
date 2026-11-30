@@ -106,7 +106,7 @@ export async function login(page: Page, username = 'admin', password = E2E.owner
   await expect(page.getByRole('heading', { level: 1, name: /مرحبًا/ })).toBeVisible();
 }
 
-type CardInput = { doctorNameAr: string; specialty?: string; consentProfile?: boolean; publish?: boolean; doctorNameEn?: string; phone?: string; whatsapp?: string; email?: string; clinicAddress?: string; bio?: string; extras?: Record<string, unknown> };
+type CardInput = { doctorNameAr: string; specialty?: string; consentProfile?: boolean; publish?: boolean; doctorNameEn?: string; phone?: string; whatsapp?: string; email?: string; clinicAddress?: string; mapsUrl?: string; bio?: string; extras?: Record<string, unknown> };
 /** Creates a card through the admin API using the page's signed-in session. */
 export async function createCard(request: APIRequestContext, input: CardInput) {
   const response = await request.post('/api/cards', { data: { specialty: 'باطنة', edition: 'STANDARD', consentProfile: false, ...input } });
@@ -129,9 +129,12 @@ export async function auditActions(request: APIRequestContext) {
 }
 
 /** WCAG 2.1 A/AA automated checks. Violations fail the test and are attached as JSON evidence — never silently ignored. */
-export async function expectNoA11yViolations(page: Page, context: string, options: { include?: string } = {}) {
+export async function expectNoA11yViolations(page: Page, context: string, options: { include?: string; exclude?: string } = {}) {
+  // Measure the settled UI: entry animations fade tiles in, and mid-fade colours would be reported as low contrast.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => undefined))));
   let builder = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
   if (options.include) builder = builder.include(options.include);
+  if (options.exclude) builder = builder.exclude(options.exclude); // e.g. a third-party map iframe we do not control
   const results = await builder.analyze();
   await test.info().attach(`axe-${context}.json`, { body: JSON.stringify(results.violations, null, 2), contentType: 'application/json' });
   const summary = results.violations.map((v) => `${v.id} [${v.impact}] ${v.help} — ${v.nodes.slice(0, 4).map((n) => n.target.join(' ')).join(' | ')}`);

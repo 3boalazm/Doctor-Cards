@@ -100,6 +100,15 @@ export default function Home() {
   const openPanel = (card: Card) => { setDeleteOpen(false); setDeleteText(''); setPanelToken(card.token); };
   const closePanel = () => { setPanelToken(null); setDeleteOpen(false); setDeleteText(''); };
   const panelDialog = useDialog<HTMLDivElement>(Boolean(panelCard), closePanel);
+  // Booking requests from patients for the open card (newest first).
+  const [panelBookings, setPanelBookings] = useState<{ code: string; patientName: string; patientPhone: string; date: string; time: string; note: string; createdAt: string }[] | null>(null);
+  useEffect(() => {
+    setPanelBookings(null);
+    if (!panelToken) return;
+    let alive = true;
+    void fetch(`/api/cards/${panelToken}/bookings`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])).then((list) => { if (alive) setPanelBookings(Array.isArray(list) ? list : []); }).catch(() => { if (alive) setPanelBookings([]); });
+    return () => { alive = false; };
+  }, [panelToken]);
 
   const load = useCallback(async () => {
     try {
@@ -431,6 +440,13 @@ export default function Home() {
       <div className="card-panel-head"><span className={`doctor-avatar ${panelCard.edition.toLowerCase()}`}>{panelCard.doctorNameAr.trim().slice(0, 1) || '—'}</span><div className="card-panel-id"><h2 id="card-panel-title">{panelCard.doctorNameAr || (panelCard.status === 'UNCLAIMED' ? 'كارت غير مفعّل' : panelCard.serial)}</h2>{panelCard.doctorNameEn && <small dir="ltr">{panelCard.doctorNameEn}</small>}<span>{panelCard.specialty || (panelCard.status === 'UNCLAIMED' ? 'يمكن تفعيله من خلال QR' : 'تخصص غير محدد')}</span></div><button type="button" className="close-button" onClick={closePanel} aria-label="إغلاق"><X size={18}/></button></div>
       <div className="card-panel-tags"><span className="serial">{panelCard.serial}</span><span className={`status-tag ${panelCard.status.toLowerCase()}`}><i/> {panelCard.status === 'ACTIVE' ? 'نشط' : panelCard.status === 'SUSPENDED' ? 'موقوف' : panelCard.status === 'REVOKED' ? 'ملغى' : 'غير مفعّل'}</span><span className={`profile-tag ${panelCard.profileStatus.toLowerCase()}`}><i/> {profileStatusName[panelCard.profileStatus]}</span><span className={`print-tag ${panelCard.printStatus.toLowerCase()}`}><i/> {printStatusName[panelCard.printStatus]}</span><span className={`distribution-tag ${panelCard.distributionStatus.toLowerCase()}`}>{panelCard.distributionStatus === 'DISTRIBUTED' ? 'تم التسليم' : 'غير موزع'}</span><span className={`edition-tag ${panelCard.edition.toLowerCase()}`}><i/>{editionName[panelCard.edition]}</span></div>
       <dl className="card-panel-facts"><div><dt>مرات المسح</dt><dd>{panelCard.scans ?? 0}</dd></div><div><dt>تاريخ الإضافة</dt><dd>{new Intl.DateTimeFormat('ar-EG', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(panelCard.createdAt))}</dd></div><div><dt>موافقة النشر</dt><dd>{panelCard.consentProfile ? 'مسجّلة' : 'غير مسجّلة'}</dd></div></dl>
+      <section className="card-panel-bookings" aria-label="طلبات الحجز"><h3>طلبات الحجز {panelBookings ? <span>({panelBookings.length})</span> : null}</h3>
+        {panelBookings === null ? <p className="muted">جارٍ التحميل...</p> : panelBookings.length === 0 ? <p className="muted">لا توجد طلبات حجز من المرضى بعد.</p> : <ul>{panelBookings.slice(0, 6).map((item) => <li key={item.code}>
+          <div><b>{item.patientName}</b><small dir="ltr">{item.code}</small></div>
+          <div className="booking-when"><span dir="ltr">{item.date} · {item.time}</span><a href={`tel:${item.patientPhone}`} dir="ltr">{item.patientPhone}</a></div>
+          {item.note && <small className="booking-note">{item.note}</small>}
+        </li>)}</ul>}
+      </section>
       <div className="card-panel-actions" role="group" aria-label="إجراءات الكارت">
         <button type="button" className="panel-action" onClick={() => { const card = panelCard; closePanel(); void showQr(card); }}><QrCode size={16}/><span>عرض QR</span></button>
         <a className="panel-action" href={`/c/${panelCard.token}`} target="_blank" rel="noreferrer"><ExternalLink size={16}/><span>فتح البروفايل</span></a>

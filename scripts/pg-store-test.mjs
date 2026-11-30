@@ -170,4 +170,20 @@ assert.equal(deletionAudit.length, 1); assert.equal(deletionAudit[0].card_id, nu
 assert.ok(!deletionAudit[0].details.includes('محذوف'), 'the audit entry keeps no personal data');
 assert.equal(await store.deleteCard(doomed.token, null), null, 'deleting twice finds nothing');
 
-console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete');
+// --- patient booking requests ---
+const clinic = await store.createCard({ ...base, doctorNameAr: 'عيادة الحجز', edition: 'STANDARD', consentProfile: true, profileStatus: 'PUBLISHED' }, null);
+const request = { patientName: 'مريض اختبار', patientPhone: '01012345678', date: '2026-12-01', time: '18:30', note: '' };
+const first = await store.createBooking(clinic.token, request);
+assert.match(first.code, /^BK-/); assert.equal(first.cardId, clinic.id);
+await store.createBooking(clinic.token, { ...request, time: '19:00', patientName: 'مريض ٢' });
+const listed = await store.listBookings(clinic.token);
+assert.deepEqual(listed.map((b) => b.patientName), ['مريض ٢', 'مريض اختبار'], 'newest first');
+assert.equal(listed[1].date, '2026-12-01'); assert.equal(listed[1].time, '18:30');
+const bookingAudit = (await db.query(`SELECT details FROM dc_audit WHERE action = 'BOOKING_REQUESTED'`)).rows;
+assert.equal(bookingAudit.length, 2); assert.ok(!bookingAudit.some((r) => r.details.includes('مريض') || r.details.includes('0101')), 'audit keeps no patient data');
+const draftCard = await store.createCard({ ...base, doctorNameAr: 'مسودة', edition: 'STANDARD', consentProfile: false }, null);
+assert.equal(await store.createBooking(draftCard.token, request), null, 'no bookings for unpublished cards');
+await store.deleteCard(clinic.token, null);
+assert.equal((await db.query('SELECT count(*)::int AS n FROM dc_bookings WHERE card_id = $1', [clinic.id])).rows[0].n, 0, 'bookings are deleted with their card');
+
+console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete, bookings');

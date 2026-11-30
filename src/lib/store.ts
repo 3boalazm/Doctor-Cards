@@ -23,6 +23,8 @@ export const updateCard = (...a: Parameters<typeof json.updateCard>) => impl.upd
 export const updateCardDetails = (...a: Parameters<typeof json.updateCardDetails>) => impl.updateCardDetails(...a);
 export const setCardStatus = (...a: Parameters<typeof json.setCardStatus>) => impl.setCardStatus(...a);
 export const revokeCard = (...a: Parameters<typeof json.revokeCard>) => impl.revokeCard(...a);
+export const createBooking = (...a: Parameters<typeof json.createBooking>) => impl.createBooking(...a);
+export const listBookings = (...a: Parameters<typeof json.listBookings>) => impl.listBookings(...a);
 export const deleteCard = (...a: Parameters<typeof json.deleteCard>) => impl.deleteCard(...a);
 export const setProfileStatus =(...a: Parameters<typeof json.setProfileStatus>) => impl.setProfileStatus(...a);
 export const setPrintStatus = (...a: Parameters<typeof json.setPrintStatus>) => impl.setPrintStatus(...a);
