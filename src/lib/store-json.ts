@@ -7,6 +7,7 @@ import { CONSENT_TEXT_VERSION, consentActorName, type Actor, type ConsentEvent, 
 import type { AuditEntry } from './audit';
 import { hashPassword, verifyPassword } from './passwords';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention';
+import { bookingCode, type Booking, type BookingInput } from './booking';
 
 export type ProfileStatus = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
 export type PrintStatus = 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
@@ -55,7 +56,7 @@ export type AnalyticsSummary = {
 };
 type ScanEvent = { cardId: string; at: string };
 type StoredCard = Omit<DoctorCard, 'hasClaimPin'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null };
-type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[]; retentionRuns: RetentionRun[] };
+type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[]; retentionRuns: RetentionRun[]; bookings: Booking[] };
 
 // DC_DATA_DIR lets browser E2E runs use a fresh, throwaway store (tests/e2e); default is ./.data for local dev.
 const dataDir = process.env.DC_DATA_DIR ? path.resolve(process.env.DC_DATA_DIR) : path.join(process.cwd(), '.data');
@@ -63,7 +64,7 @@ const dataFile = path.join(dataDir, 'store.json');
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 // P1 local development adapter only. Production uses PostgreSQL (store-pg.ts); see docs/audit-remediation.md.
-const emptyStore = (): Store => ({ cards: [], scans: [], monthly: {}, admins: [], consents: [], audit: [], printJobs: [], retentionRuns: [] });
+const emptyStore = (): Store => ({ cards: [], scans: [], monthly: {}, admins: [], consents: [], audit: [], printJobs: [], retentionRuns: [], bookings: [] });
 
 async function readStore(): Promise<Store> {
   try {
@@ -85,7 +86,7 @@ async function readStore(): Promise<Store> {
         claimLockedUntil: card.claimLockedUntil ?? null,
       };
     });
-    return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [], retentionRuns: raw.retentionRuns ?? [] };
+    return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [], retentionRuns: raw.retentionRuns ?? [], bookings: raw.bookings ?? [] };
   } catch { return emptyStore(); }
 }
 async function writeStore(store: Store) {
@@ -339,11 +340,32 @@ export async function deleteCard(token: string, actor: Actor): Promise<{ serial:
     store.scans = store.scans.filter((event) => event.cardId !== card.id);
     for (const key of Object.keys(store.monthly)) if (key.startsWith(`${card.id}:`)) delete store.monthly[key];
     store.consents = store.consents.filter((event) => event.cardId !== card.id);
+    store.bookings = store.bookings.filter((booking) => booking.cardId !== card.id);
     for (const entry of store.audit) if (entry.cardId === card.id) entry.cardId = null;
     const entry = auditEntry(store, 'CARD_DELETED', actor, null, `حذف الكارت ${card.serial} نهائيًا مع سجلات المسح والموافقات`);
     entry.cardSerial = card.serial;
     return { serial: card.serial };
   });
+}
+/** A patient's booking request for a published card; null when the card is not publicly visible. */
+export async function createBooking(token: string, input: BookingInput): Promise<Booking | null> {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status !== 'ACTIVE' || !card.consentProfile || card.profileStatus !== 'PUBLISHED') return null;
+    let code = bookingCode();
+    while (store.bookings.some((item) => item.code === code)) code = bookingCode();
+    const booking: Booking = { id: randomUUID(), code, cardId: card.id, ...input, createdAt: new Date().toISOString() };
+    store.bookings.push(booking);
+    auditEntry(store, 'BOOKING_REQUESTED', null, card, `طلب حجز ${code} ليوم ${input.date} الساعة ${input.time}`);
+    return booking;
+  });
+}
+/** Most recent booking requests of a card (admin). */
+export async function listBookings(token: string, limit = 20): Promise<Booking[]> {
+  const store = await readStore();
+  const card = store.cards.find((item) => item.token === token);
+  if (!card) return [];
+  return store.bookings.filter((item) => item.cardId === card.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, Math.min(Math.max(limit, 1), 100));
 }
 export async function setProfileStatus(token: string, profileStatus: ProfileStatus, actor: Actor) {
   return mutate((store) => {

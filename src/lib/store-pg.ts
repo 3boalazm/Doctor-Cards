@@ -7,6 +7,7 @@ import { generateClaimPin, encryptClaimPin, decryptClaimPin, verifyClaimPin } fr
 import { hashPassword, verifyPassword } from './passwords.ts';
 import { CONSENT_TEXT_VERSION, consentActorName } from './consent.ts';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention.ts';
+import { bookingCode, type Booking, type BookingInput } from './booking.ts';
 
 export type Query = (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 type Create = Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus };
@@ -83,6 +84,15 @@ CREATE TABLE IF NOT EXISTS dc_retention_runs (
 );
 CREATE INDEX IF NOT EXISTS dc_retention_runs_started ON dc_retention_runs(started_at DESC);`;
 
+/** Migration 3 — patient booking requests (deleted with their card). */
+const BOOKINGS = `
+CREATE TABLE IF NOT EXISTS dc_bookings (
+  id uuid PRIMARY KEY, card_id uuid NOT NULL REFERENCES dc_cards(id) ON DELETE CASCADE, code text UNIQUE NOT NULL,
+  patient_name text NOT NULL, patient_phone text NOT NULL, booking_date date NOT NULL, booking_time text NOT NULL,
+  note text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dc_bookings_card ON dc_bookings(card_id, created_at DESC);`;
+
 export type Migration = { version: number; name: string; sql: string };
 /**
  * Append-only, versions 1..n without gaps. Never edit a released migration — add a new version. Each runs
@@ -93,6 +103,7 @@ export type Migration = { version: number; name: string; sql: string };
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline', sql: BASELINE },
   { version: 2, name: 'retention_runs', sql: RETENTION_RUNS },
+  { version: 3, name: 'bookings', sql: BOOKINGS },
 ];
 /** Latest schema version this code expects. */
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -404,6 +415,32 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
       return Number(rows[0]?.n ?? 0);
     },
     /** Permanent delete: scans, monthly totals and consent events cascade; audit rows stay (card_id → NULL). One statement = atomic. */
+    async createBooking(token: string, input: BookingInput): Promise<Booking | null> {
+      await init();
+      const row = await cardRowByToken(token);
+      if (!row || row.status !== 'ACTIVE' || !row.consent_profile || row.profile_status !== 'PUBLISHED') return null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const code = bookingCode();
+        const { rows } = await query(
+          `INSERT INTO dc_bookings (id, card_id, code, patient_name, patient_phone, booking_date, booking_time, note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (code) DO NOTHING RETURNING id, created_at`,
+          [randomUUID(), row.id, code, input.patientName, input.patientPhone, input.date, input.time, input.note],
+        );
+        if (!rows[0]) continue;
+        await insertAudit('BOOKING_REQUESTED', null, String(row.id), `طلب حجز ${code} ليوم ${input.date} الساعة ${input.time}`);
+        return { id: String(rows[0].id), code, cardId: String(row.id), ...input, createdAt: iso(rows[0].created_at)! };
+      }
+      throw new Error('Could not allocate a booking code');
+    },
+    async listBookings(token: string, limit = 20): Promise<Booking[]> {
+      await init();
+      const { rows } = await query(
+        `SELECT b.*, to_char(b.booking_date, 'YYYY-MM-DD') AS day FROM dc_bookings b JOIN dc_cards c ON c.id = b.card_id
+         WHERE c.token = $1 ORDER BY b.created_at DESC LIMIT $2`,
+        [token, Math.min(Math.max(limit, 1), 100)],
+      );
+      return rows.map((r) => ({ id: String(r.id), code: String(r.code), cardId: String(r.card_id), patientName: String(r.patient_name), patientPhone: String(r.patient_phone), date: String(r.day), time: String(r.booking_time), note: String(r.note ?? ''), createdAt: iso(r.created_at)! }));
+    },
     async deleteCard(token: string, actor: Actor): Promise<{ serial: string } | null> {
       await init();
       const { rows } = await query(
