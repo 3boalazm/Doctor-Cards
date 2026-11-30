@@ -154,4 +154,20 @@ const migrated = await legacyStore.createCard({ ...base, doctorNameAr: 'قديم
 assert.equal((await legacyStore.getCardForPrint(migrated.token)).portraitData, portrait, 'legacy schema must migrate safely with portrait column');
 assert.equal((await legacyStore.getAdminCard(migrated.token)).profileStatus, 'PUBLISHED', 'legacy base insert defaults are sane');
 
-console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration');
+// --- permanent delete: card, scans, monthly totals and consent evidence go; audit keeps a serial-only entry ---
+const doomed = await store.createCard({ ...base, doctorNameAr: 'محذوف', edition: 'STANDARD', consentProfile: true, profileStatus: 'PUBLISHED' }, null);
+await store.recordScan(doomed.token);
+const doomedId = doomed.id;
+assert.ok((await db.query('SELECT count(*)::int AS n FROM dc_consent_events WHERE card_id = $1', [doomedId])).rows[0].n > 0, 'fixture has consent evidence');
+const deleted = await store.deleteCard(doomed.token, { id: 'owner-1', name: 'مالك', role: 'OWNER' });
+assert.deepEqual(deleted, { serial: doomed.serial });
+assert.equal(await store.getAdminCard(doomed.token), null, 'card is gone');
+for (const table of ['dc_scans', 'dc_monthly', 'dc_consent_events']) {
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE card_id = $1`, [doomedId])).rows[0].n, 0, `${table} rows are deleted with the card`);
+}
+const deletionAudit = (await db.query(`SELECT card_id, details, actor_name FROM dc_audit WHERE action = 'CARD_DELETED'`)).rows;
+assert.equal(deletionAudit.length, 1); assert.equal(deletionAudit[0].card_id, null); assert.ok(deletionAudit[0].details.includes(doomed.serial)); assert.equal(deletionAudit[0].actor_name, 'مالك');
+assert.ok(!deletionAudit[0].details.includes('محذوف'), 'the audit entry keeps no personal data');
+assert.equal(await store.deleteCard(doomed.token, null), null, 'deleting twice finds nothing');
+
+console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete');

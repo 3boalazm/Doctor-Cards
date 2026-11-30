@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 
 const dataDir = process.env.DC_DATA_DIR;
-if (dataDir) {
+if (dataDir && process.env.DC_E2E_WIPE !== '0') { // only the primary server prepares the shared directory
   await rm(dataDir, { recursive: true, force: true });
   await mkdir(dataDir, { recursive: true });
 }

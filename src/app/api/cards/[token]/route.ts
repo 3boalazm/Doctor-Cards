@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getAdminCard, getCardForPrint, getPublicCardSnapshot, getUnclaimedCard, recordScan, setCardStatus, revokeCard, setDistributionStatus, setPrintStatus, setProfileStatus, updateCardDetails, listConsents, confirmPrintJob } from '@/lib/store';
+import { deleteCard, getAdminCard, getCardForPrint, getPublicCardSnapshot, getUnclaimedCard, recordScan, setCardStatus, revokeCard, setDistributionStatus, setPrintStatus, setProfileStatus, updateCardDetails, listConsents, confirmPrintJob } from '@/lib/store';
 import { actorOf, getSession, verifySession } from '@/lib/auth';
 import { sanitizeCardInput } from '@/lib/card-input';
 
@@ -35,6 +35,25 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
   await recordScan(token);
   const { doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras } = card;
   return NextResponse.json({ state: 'ACTIVE', doctorNameAr, doctorNameEn, specialty, phone, whatsapp, email, clinicAddress, mapsUrl, website, bio, extras, portraitData: card.consentPhoto ? card.portraitData : null }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+/**
+ * Permanent delete (OWNER only). The body must repeat the card's serial — a server-side guard against an accidental
+ * or replayed call. Irreversible: the card, its scans and its consent records are removed.
+ */
+export async function DELETE(request: Request, context: { params: Promise<{ token: string }> }) {
+  const session = await getSession(request);
+  if (!session) return NextResponse.json({ error: 'سجل الدخول أولاً.' }, { status: 401 });
+  if (session.role !== 'OWNER') return NextResponse.json({ error: 'الحذف النهائي متاح للمالك (OWNER) فقط.' }, { status: 403 });
+  const { token } = await context.params;
+  const body = await request.json().catch(() => null) as { confirmSerial?: unknown } | null;
+  const card = await getAdminCard(token);
+  if (!card) return NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
+  if (typeof body?.confirmSerial !== 'string' || body.confirmSerial.trim().toUpperCase() !== card.serial.toUpperCase()) {
+    return NextResponse.json({ error: 'اكتب سيريال الكارت بالظبط لتأكيد الحذف.' }, { status: 400 });
+  }
+  const deleted = await deleteCard(token, actorOf(session));
+  return deleted ? NextResponse.json({ deleted: true, serial: deleted.serial }) : NextResponse.json({ error: 'الكارت غير موجود.' }, { status: 404 });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ token: string }> }) {

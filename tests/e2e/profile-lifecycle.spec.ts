@@ -1,4 +1,4 @@
-import { test, expect, login, findCard, auditActions } from './support/fixtures';
+import { test, expect, login, findCard, auditActions, openCardPanel } from './support/fixtures';
 
 test.describe('P0 · doctor lifecycle: draft → consent → publish → withdraw', () => {
   test('a draft stays private until consent + publish, and withdrawing consent unpublishes it', async ({ page }) => {
@@ -23,7 +23,7 @@ test.describe('P0 · doctor lifecycle: draft → consent → publish → withdra
     expect((await page.request.get(`/api/cards/${card.token}`)).status(), 'nor public API').toBe(404);
 
     // 2. Record consent and publish on save.
-    await row.getByRole('button', { name: 'تعديل البروفايل' }).click();
+    await (await openCardPanel(page, new RegExp(name))).getByRole('button', { name: 'تعديل البروفايل' }).click();
     const editor = page.getByRole('dialog', { name: 'تعديل البروفايل' });
     await editor.getByRole('button', { name: /المراجعة والنشر/ }).click();
     await editor.getByRole('checkbox', { name: /أقر بأن الدكتور وافق/ }).check();
@@ -37,7 +37,7 @@ test.describe('P0 · doctor lifecycle: draft → consent → publish → withdra
     await page.goto('/');
 
     // 3. Withdraw consent → automatically unpublished, public page gone.
-    await page.getByRole('row', { name: new RegExp(name) }).getByRole('button', { name: 'تعديل البروفايل' }).click();
+    await (await openCardPanel(page, new RegExp(name))).getByRole('button', { name: 'تعديل البروفايل' }).click();
     const withdraw = page.getByRole('dialog', { name: 'تعديل البروفايل' });
     await withdraw.getByRole('button', { name: /المراجعة والنشر/ }).click();
     await withdraw.getByRole('checkbox', { name: /أقر بأن الدكتور وافق/ }).uncheck();

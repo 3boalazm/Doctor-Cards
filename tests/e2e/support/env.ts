@@ -16,6 +16,10 @@ if (databaseUrl) {
 export const E2E = {
   port,
   baseURL: `http://127.0.0.1:${port}`,
+  /** Second server on the same store, started WITH a synthetic CRON_SECRET (the primary one has none, like Production today). */
+  cronPort: port + 1,
+  cronBaseURL: `http://127.0.0.1:${port + 1}`,
+  cronSecret: 'e2e-cron-secret-synthetic-only-7f3a',
   /** Bootstraps the OWNER account "admin" on first login (see src/lib/auth.ts). */
   ownerPassword: 'e2e-owner-password-synthetic-only',
   authSecret: 'e2e-auth-secret-synthetic-only-0123456789abcdef',

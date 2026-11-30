@@ -1,4 +1,4 @@
-import { test, expect, login, createCard, expectNoA11yViolations, RICH_PROFILE } from './support/fixtures';
+import { test, expect, login, createCard, expectNoA11yViolations, openCardPanel, RICH_PROFILE } from './support/fixtures';
 
 // Automated WCAG 2.1 A/AA checks with axe-core. A clean axe run is necessary, not sufficient:
 // keyboard, focus and dialog behaviour are covered in keyboard.spec.ts, and screen-reader passes stay manual.
@@ -49,7 +49,9 @@ for (const viewport of VIEWPORTS) {
       await expectNoA11yViolations(page, `pins-${viewport.width}`, { include: '.modal-backdrop' });
       await page.getByRole('button', { name: /حفظت الأكواد/ }).click();
 
-      await page.getByRole('button', { name: 'عرض QR' }).first().click();
+      const panel = await openCardPanel(page, /كارت غير مفعّل/);
+      await expectNoA11yViolations(page, `card-panel-${viewport.width}`, { include: '.modal-backdrop' });
+      await panel.getByRole('button', { name: 'عرض QR' }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await expectNoA11yViolations(page, `qr-${viewport.width}`, { include: '.modal-backdrop' });
     });

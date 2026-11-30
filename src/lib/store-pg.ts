@@ -403,6 +403,18 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
       const { rows } = await query(`WITH deleted AS (DELETE FROM dc_scans WHERE at < now() - interval '60 days' RETURNING 1) SELECT count(*)::int AS n FROM deleted`);
       return Number(rows[0]?.n ?? 0);
     },
+    /** Permanent delete: scans, monthly totals and consent events cascade; audit rows stay (card_id → NULL). One statement = atomic. */
+    async deleteCard(token: string, actor: Actor): Promise<{ serial: string } | null> {
+      await init();
+      const { rows } = await query(
+        `WITH gone AS (DELETE FROM dc_cards WHERE token = $1 RETURNING serial),
+              logged AS (INSERT INTO dc_audit (id, actor_id, actor_name, action, card_id, details)
+                         SELECT $2, $3, $4, 'CARD_DELETED', NULL, 'حذف الكارت ' || serial || ' نهائيًا مع سجلات المسح والموافقات' FROM gone)
+         SELECT serial FROM gone`,
+        [token, randomUUID(), actor?.id ?? null, actor?.name ?? 'النظام'],
+      );
+      return rows[0] ? { serial: String(rows[0].serial) } : null;
+    },
     /** Non-destructive: how many scan events a retention run would delete right now. */
     async countExpiredScans(): Promise<number> {
       await init();
