@@ -122,6 +122,19 @@ try {
   const operatorCookie = operatorLogin.headers.get('set-cookie')?.split(';')[0];
   const operatorBefore = await fetch(`${base}/api/cards`, { headers: { cookie: operatorCookie } });
   assert.equal(operatorBefore.status, 200);
+  // Permanent delete: OWNER only, and only with the serial typed back.
+  const doomedResponse = await fetch(`${base}/api/cards`, { method: 'POST', headers, body: JSON.stringify({ doctorNameAr: 'كارت للحذف', specialty: 'اختبار', edition: 'DEMO' }) });
+  const doomed = await doomedResponse.json(); createdTokens.push(doomed.token);
+  assert.equal((await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE', headers: { 'content-type': 'application/json', cookie: operatorCookie }, body: JSON.stringify({ confirmSerial: doomed.serial }) })).status, 403, 'operators cannot delete permanently');
+  assert.equal((await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE', headers, body: JSON.stringify({ confirmSerial: 'WRONG' }) })).status, 400, 'a wrong serial confirmation is refused');
+  assert.equal((await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE' })).status, 401, 'anonymous delete is refused');
+  const deleteResponse = await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE', headers, body: JSON.stringify({ confirmSerial: doomed.serial.toLowerCase() }) });
+  assert.equal(deleteResponse.status, 200, 'the owner can delete with the serial confirmed');
+  assert.deepEqual(await deleteResponse.json(), { deleted: true, serial: doomed.serial });
+  createdTokens.splice(createdTokens.indexOf(doomed.token), 1); // gone — no longer counts as a stored test card
+  assert.equal((await fetch(`${base}/api/cards/${doomed.token}?mode=admin`, { headers: { cookie } })).status, 404, 'the deleted card is gone');
+  assert.ok(!(await (await fetch(`${base}/api/cards`, { headers: { cookie } })).json()).some((item) => item.token === doomed.token), 'and no longer listed');
+  assert.equal((await fetch(`${base}/api/cards/${doomed.token}`, { method: 'DELETE', headers, body: JSON.stringify({ confirmSerial: doomed.serial }) })).status, 404);
   const disableOperator = await fetch(`${base}/api/admins`, { method: 'PATCH', headers, body: JSON.stringify({ id: operator.id, disabled: true }) });
   assert.equal(disableOperator.status, 200);
   const operatorAfter = await fetch(`${base}/api/cards`, { headers: { cookie: operatorCookie } });

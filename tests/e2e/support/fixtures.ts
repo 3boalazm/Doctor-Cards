@@ -85,6 +85,14 @@ export const test = base.extend<Fixtures>({
 });
 export { expect };
 
+/** Opens a card's popup by clicking its (simple) table row; returns the dialog. */
+export async function openCardPanel(page: Page, name: string | RegExp) {
+  await page.getByRole('row', { name }).getByRole('button').first().click();
+  const panel = page.getByRole('dialog', { name });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 /** Visible error/alert messages (excludes Next.js's empty route announcer, which also has role="alert"). */
 export const alertMessage = (page: Page) => page.locator('[role="alert"]:not(#__next-route-announcer__)');
 

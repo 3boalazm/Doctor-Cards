@@ -327,6 +327,24 @@ export async function revokeCard(token: string, actor: Actor) {
     return publicCard(card);
   });
 }
+/**
+ * Permanently deletes a card with its scan history and consent records. Irreversible. The activity log keeps one
+ * CARD_DELETED entry (serial only, no personal data); earlier entries stay but lose their link to the card.
+ */
+export async function deleteCard(token: string, actor: Actor): Promise<{ serial: string } | null> {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card) return null;
+    store.cards = store.cards.filter((item) => item.id !== card.id);
+    store.scans = store.scans.filter((event) => event.cardId !== card.id);
+    for (const key of Object.keys(store.monthly)) if (key.startsWith(`${card.id}:`)) delete store.monthly[key];
+    store.consents = store.consents.filter((event) => event.cardId !== card.id);
+    for (const entry of store.audit) if (entry.cardId === card.id) entry.cardId = null;
+    const entry = auditEntry(store, 'CARD_DELETED', actor, null, `حذف الكارت ${card.serial} نهائيًا مع سجلات المسح والموافقات`);
+    entry.cardSerial = card.serial;
+    return { serial: card.serial };
+  });
+}
 export async function setProfileStatus(token: string, profileStatus: ProfileStatus, actor: Actor) {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token);

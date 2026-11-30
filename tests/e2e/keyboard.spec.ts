@@ -1,4 +1,4 @@
-import { test, expect, login, createCard, RICH_PROFILE } from './support/fixtures';
+import { test, expect, login, createCard, openCardPanel, RICH_PROFILE } from './support/fixtures';
 import { E2E } from './support/env';
 import type { Locator, Page } from '@playwright/test';
 
@@ -65,7 +65,9 @@ test.describe('P1 · keyboard, focus and dialog management', () => {
     await login(page);
     await createCard(page.request, { ...RICH_PROFILE });
     await page.reload();
-    await page.getByRole('button', { name: 'عرض QR' }).first().click();
+    const panel = await openCardPanel(page, /د. سارة اختبار/);
+    await expect(panel.getByRole('button', { name: 'إغلاق' })).toBeVisible();
+    await panel.getByRole('button', { name: 'عرض QR' }).click();
     await expect(page.getByRole('dialog').getByRole('button', { name: 'إغلاق' })).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: 'إغلاق' }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
@@ -90,14 +92,25 @@ test.describe('P1 · keyboard, focus and dialog management', () => {
     await expect(share, 'focus returns to the share button').toBeFocused();
   });
 
-  test('QR dialog traps Tab and returns focus to its row button', async ({ page }) => {
+  test('card popup and the QR dialog it opens trap Tab; focus returns to the card row', async ({ page }) => {
     await login(page);
     await createCard(page.request, { ...RICH_PROFILE });
     await page.reload();
-    const opener = page.getByRole('button', { name: 'عرض QR' }).first();
+    const opener = page.getByRole('row', { name: /د. سارة اختبار/ }).getByRole('button').first();
     await opener.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const panel = page.getByRole('dialog', { name: /د. سارة اختبار/ });
+    await expect(panel).toBeVisible();
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.press('Tab');
+      expect(await activeInside(page, '[role="dialog"]'), `Tab #${i + 1} stays inside the card popup`).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(opener, 'Escape returns focus to the row').toBeFocused();
+    await page.keyboard.press('Enter');
+    await panel.getByRole('button', { name: 'عرض QR' }).click();
+    await expect(page.getByRole('dialog', { name: /د. سارة اختبار/ })).toBeVisible();
     for (let i = 0; i < 12; i++) {
       await page.keyboard.press('Tab');
       expect(await activeInside(page, '[role="dialog"]'), `Tab #${i + 1} stays inside the QR dialog`).toBe(true);
