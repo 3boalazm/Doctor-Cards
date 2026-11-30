@@ -57,7 +57,8 @@ type ScanEvent = { cardId: string; at: string };
 type StoredCard = Omit<DoctorCard, 'hasClaimPin'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null };
 type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[]; retentionRuns: RetentionRun[] };
 
-const dataDir = path.join(process.cwd(), '.data');
+// DC_DATA_DIR lets browser E2E runs use a fresh, throwaway store (tests/e2e); default is ./.data for local dev.
+const dataDir = process.env.DC_DATA_DIR ? path.resolve(process.env.DC_DATA_DIR) : path.join(process.cwd(), '.data');
 const dataFile = path.join(dataDir, 'store.json');
 let writeQueue: Promise<unknown> = Promise.resolve();
 
@@ -91,7 +92,15 @@ async function writeStore(store: Store) {
   await mkdir(dataDir, { recursive: true });
   const temp = `${dataFile}.${randomUUID()}.tmp`;
   await writeFile(temp, JSON.stringify(store, null, 2), 'utf8');
-  await rename(temp, dataFile);
+  // On Windows, replacing a file that a concurrent request is reading fails transiently with EPERM/EBUSY/EACCES.
+  for (let attempt = 1; ; attempt++) {
+    try { await rename(temp, dataFile); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 10 || !(code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+    }
+  }
 }
 async function mutate<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
   let resolve!: (value: T) => void; let reject!: (reason?: unknown) => void;
