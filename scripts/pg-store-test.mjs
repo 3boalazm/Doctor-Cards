@@ -183,7 +183,19 @@ const bookingAudit = (await db.query(`SELECT details FROM dc_audit WHERE action 
 assert.equal(bookingAudit.length, 2); assert.ok(!bookingAudit.some((r) => r.details.includes('مريض') || r.details.includes('0101')), 'audit keeps no patient data');
 const draftCard = await store.createCard({ ...base, doctorNameAr: 'مسودة', edition: 'STANDARD', consentProfile: false }, null);
 assert.equal(await store.createBooking(draftCard.token, request), null, 'no bookings for unpublished cards');
+// Retention: requests 60+ days after their appointment are deleted; recent and future ones stay.
+await db.query(`INSERT INTO dc_bookings (id, card_id, code, patient_name, patient_phone, booking_date, booking_time) VALUES
+  (gen_random_uuid(), $1, 'BK-OLD01', 'قديم', '01000000001', (now() AT TIME ZONE 'Africa/Cairo')::date - 61, '10:00'),
+  (gen_random_uuid(), $1, 'BK-OLD02', 'قديم ٢', '01000000002', (now() AT TIME ZONE 'Africa/Cairo')::date - 400, '10:00'),
+  (gen_random_uuid(), $1, 'BK-EDGE1', 'حد', '01000000003', (now() AT TIME ZONE 'Africa/Cairo')::date - 60, '10:00')`, [clinic.id]);
+assert.equal(await store.countExpiredBookings(), 2, 'counting is non-destructive');
+assert.equal(await store.countExpiredBookings(), 2);
+assert.equal(await store.cleanupExpiredBookings(), 2);
+assert.deepEqual((await store.listBookings(clinic.token)).map((b) => b.code).filter((c) => c.startsWith('BK-OLD')), [], 'expired requests are gone');
+assert.ok((await store.listBookings(clinic.token)).some((b) => b.code === 'BK-EDGE1'), 'exactly 60 days ago is kept');
+assert.equal((await store.listBookings(clinic.token)).filter((b) => !b.code.startsWith('BK-EDGE')).length, 2, 'upcoming requests are kept');
+assert.equal(await store.cleanupExpiredBookings(), 0);
 await store.deleteCard(clinic.token, null);
 assert.equal((await db.query('SELECT count(*)::int AS n FROM dc_bookings WHERE card_id = $1', [clinic.id])).rows[0].n, 0, 'bookings are deleted with their card');
 
-console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete, bookings');
+console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete, bookings + retention');
