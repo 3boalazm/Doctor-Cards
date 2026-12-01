@@ -15,6 +15,8 @@ export type BookingDay = { date: string; day: number; slots: string[] };
 
 export const BOOKING_DAYS_AHEAD = 14;
 export const SLOT_MINUTES = 30;
+/** Booking requests (patient names and phones) are deleted this many days after the appointment date. */
+export const BOOKING_RETENTION_DAYS = 60;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const toMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
@@ -27,7 +29,7 @@ export function clinicDate(date = new Date()) {
   const iso = `${get('year')}-${get('month')}-${get('day')}`;
   return { iso, day: new Date(`${iso}T12:00:00Z`).getUTCDay(), minutes: Number(get('hour')) * 60 + Number(get('minute')) };
 }
-const addDays = (iso: string, days: number) => { const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+export const addDays = (iso: string, days: number) => { const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 
 /** Bookable slots for the next `days` days, inside working hours; today's past slots are skipped. Overnight shifts end at midnight. */
 export function bookingSlots(hours: WorkingDay[], now = new Date(), days = BOOKING_DAYS_AHEAD, step = SLOT_MINUTES): BookingDay[] {
@@ -71,6 +73,9 @@ export function validateBooking(input: unknown, hours: WorkingDay[], now = new D
   if (!day || !day.slots.includes(time)) return { ok: false, error: 'الميعاد ده مش متاح — اختار ميعاد تاني.' };
   return { ok: true, value: { patientName, patientPhone, date, time, note } };
 }
+
+/** Appointment dates strictly before this clinic-local date are expired. */
+export const bookingRetentionCutoff = (now = new Date()) => addDays(clinicDate(now).iso, -BOOKING_RETENTION_DAYS);
 
 /** Short, unambiguous reference shown on the ticket (no 0/O/1/I). */
 export function bookingCode() {

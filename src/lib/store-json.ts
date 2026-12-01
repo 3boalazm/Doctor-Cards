@@ -7,7 +7,7 @@ import { CONSENT_TEXT_VERSION, consentActorName, type Actor, type ConsentEvent, 
 import type { AuditEntry } from './audit';
 import { hashPassword, verifyPassword } from './passwords';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention';
-import { bookingCode, type Booking, type BookingInput } from './booking';
+import { bookingCode, bookingRetentionCutoff, type Booking, type BookingInput } from './booking';
 
 export type ProfileStatus = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
 export type PrintStatus = 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
@@ -167,6 +167,15 @@ export async function countExpiredScans(): Promise<number> {
   const store = await readStore();
   const cutoff = retentionCutoff();
   return store.scans.filter((event) => new Date(event.at).getTime() < cutoff).length;
+}
+/** Booking requests whose appointment was more than BOOKING_RETENTION_DAYS ago. */
+export async function countExpiredBookings(): Promise<number> {
+  const cutoff = bookingRetentionCutoff();
+  return (await readStore()).bookings.filter((item) => item.date < cutoff).length;
+}
+export async function cleanupExpiredBookings(): Promise<number> {
+  const cutoff = bookingRetentionCutoff();
+  return mutate((store) => { const before = store.bookings.length; store.bookings = store.bookings.filter((item) => item.date >= cutoff); return before - store.bookings.length; });
 }
 /** Durable retention-run record (see src/lib/retention.ts). Keeps the latest 200 runs. */
 export async function startRetentionRun(trigger: RetentionTrigger, dryRun: boolean): Promise<RetentionRun> {

@@ -81,8 +81,8 @@ export async function runRetention(deps: RetentionDeps, trigger: RetentionTrigge
   deps.log('info', { ...base, runId: run.id, status: 'SUCCEEDED', affected, durationMs });
 
   const auditRecorded = dryRun
-    ? await audit('RETENTION_DRY_RUN', `فحص تجريبي (${trigger}): ${affected} سجل مسح أقدم من 60 يومًا سيتم حذفه — لم يُحذف شيء`, run.id)
-    : await audit('RETENTION_RUN', `${trigger === 'cron' ? 'تشغيل مجدول' : 'تشغيل يدوي'}: حُذف ${affected} سجل مسح أقدم من 60 يومًا`, run.id);
+    ? await audit('RETENTION_DRY_RUN', `فحص تجريبي (${trigger}): ${affected} سجل قديم (مسح أو طلب حجز) سيتم حذفه — لم يُحذف شيء`, run.id)
+    : await audit('RETENTION_RUN', `${trigger === 'cron' ? 'تشغيل مجدول' : 'تشغيل يدوي'}: حُذف ${affected} سجل قديم (مسح أقدم من 60 يومًا أو طلب حجز مر على ميعاده 60 يومًا)`, run.id);
   return {
     httpStatus: 200,
     body: { ok: true, dryRun, runId: run.id, ...(dryRun ? { wouldDelete: affected } : { deleted: affected }), ranAt: new Date().toISOString(), durationMs, via: trigger, auditRecorded },

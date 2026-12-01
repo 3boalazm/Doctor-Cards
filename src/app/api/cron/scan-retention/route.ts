@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { cleanupExpiredScans, countExpiredScans, finishRetentionRun, recordAudit, startRetentionRun } from '@/lib/store';
+import { cleanupExpiredBookings, cleanupExpiredScans, countExpiredBookings, countExpiredScans, finishRetentionRun, recordAudit, startRetentionRun } from '@/lib/store';
 import { actorOf, getSession } from '@/lib/auth';
 import { isCronAuthorized } from '@/lib/cron-auth';
 import { runRetention } from '@/lib/retention';
@@ -27,8 +27,9 @@ async function handler(request: Request) {
   const result = await runRetention({
     startRun: startRetentionRun,
     finishRun: finishRetentionRun,
-    countExpired: countExpiredScans,
-    deleteExpired: cleanupExpiredScans,
+    // Scan events older than 60 days + booking requests 60 days after their appointment (patient names/phones).
+    countExpired: async () => (await countExpiredScans()) + (await countExpiredBookings()),
+    deleteExpired: async () => (await cleanupExpiredScans()) + (await cleanupExpiredBookings()),
     audit: (action, details) => recordAudit(action, actor, details),
     log: (level, entry) => (level === 'error' ? console.error : console.log)(JSON.stringify(entry)),
   }, viaCron ? 'cron' : 'admin', dryRun);

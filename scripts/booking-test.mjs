@@ -1,6 +1,6 @@
 // Booking requests: slot generation inside working hours, validation of untrusted input, ticket codes.
 import assert from 'node:assert/strict';
-import { bookingSlots, validateBooking, bookingCode, clinicDate } from '../src/lib/booking.ts';
+import { bookingSlots, validateBooking, bookingCode, clinicDate, bookingRetentionCutoff, BOOKING_RETENTION_DAYS } from '../src/lib/booking.ts';
 
 // Monday 2026-11-30 09:00 Cairo (UTC+2) = 07:00Z
 const monday9am = new Date('2026-11-30T07:00:00Z');
@@ -45,4 +45,9 @@ const codes = new Set(Array.from({ length: 500 }, () => bookingCode()));
 assert.ok(codes.size > 495, 'codes are random');
 for (const code of codes) assert.match(code, /^BK-[A-HJ-NP-Z2-9]{5}$/, 'no ambiguous characters');
 
-console.log('Booking tests passed: slots (overnight, past, closed, window), validation, codes');
+// Retention cutoff: appointments strictly before (clinic today − 60 days) are expired.
+assert.equal(BOOKING_RETENTION_DAYS, 60);
+assert.equal(bookingRetentionCutoff(monday9am), '2026-10-01');
+assert.equal(bookingRetentionCutoff(new Date('2026-11-30T23:30:00Z')), '2026-10-02', 'uses the Cairo date (already Dec 1 there)');
+
+console.log('Booking tests passed: slots (overnight, past, closed, window), validation, codes, retention cutoff');

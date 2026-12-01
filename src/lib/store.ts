@@ -33,6 +33,8 @@ export const getCardForPrint = (...a: Parameters<typeof json.getCardForPrint>) =
 export const recordScan = (...a: Parameters<typeof json.recordScan>) => impl.recordScan(...a);
 export const getPublicCardSnapshot = (...a: Parameters<typeof json.getPublicCardSnapshot>) => impl.getPublicCardSnapshot(...a);
 export const cleanupExpiredScans = (...a: Parameters<typeof json.cleanupExpiredScans>) => impl.cleanupExpiredScans(...a);
+export const countExpiredBookings = (...a: Parameters<typeof json.countExpiredBookings>) => impl.countExpiredBookings(...a);
+export const cleanupExpiredBookings = (...a: Parameters<typeof json.cleanupExpiredBookings>) => impl.cleanupExpiredBookings(...a);
 export const countExpiredScans = (...a: Parameters<typeof json.countExpiredScans>) => impl.countExpiredScans(...a);
 export const startRetentionRun = (...a: Parameters<typeof json.startRetentionRun>) => impl.startRetentionRun(...a);
 export const finishRetentionRun = (...a: Parameters<typeof json.finishRetentionRun>) => impl.finishRetentionRun(...a);

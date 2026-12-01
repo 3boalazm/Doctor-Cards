@@ -7,7 +7,7 @@ import { generateClaimPin, encryptClaimPin, decryptClaimPin, verifyClaimPin } fr
 import { hashPassword, verifyPassword } from './passwords.ts';
 import { CONSENT_TEXT_VERSION, consentActorName } from './consent.ts';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention.ts';
-import { bookingCode, type Booking, type BookingInput } from './booking.ts';
+import { bookingCode, bookingRetentionCutoff, type Booking, type BookingInput } from './booking.ts';
 
 export type Query = (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 type Create = Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus };
@@ -456,6 +456,17 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
     async countExpiredScans(): Promise<number> {
       await init();
       const { rows } = await query(`SELECT count(*)::int AS n FROM dc_scans WHERE at < now() - interval '60 days'`);
+      return Number(rows[0]?.n ?? 0);
+    },
+    /** Booking requests whose appointment (clinic-local date) is older than BOOKING_RETENTION_DAYS. */
+    async countExpiredBookings(): Promise<number> {
+      await init();
+      const { rows } = await query(`SELECT count(*)::int AS n FROM dc_bookings WHERE booking_date < $1::date`, [bookingRetentionCutoff()]);
+      return Number(rows[0]?.n ?? 0);
+    },
+    async cleanupExpiredBookings(): Promise<number> {
+      await init();
+      const { rows } = await query(`WITH gone AS (DELETE FROM dc_bookings WHERE booking_date < $1::date RETURNING 1) SELECT count(*)::int AS n FROM gone`, [bookingRetentionCutoff()]);
       return Number(rows[0]?.n ?? 0);
     },
     async startRetentionRun(trigger: RetentionTrigger, dryRun: boolean): Promise<RetentionRun> {

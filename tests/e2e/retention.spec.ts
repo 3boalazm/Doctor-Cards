@@ -167,6 +167,19 @@ test.describe('P0 · Phase 6B — scan retention', () => {
     expect((await status(page.request)).unavailable).toBeUndefined();
   });
 
+  test('the daily job also deletes booking requests 60 days after their appointment', async ({ page }) => {
+    await login(page);
+    const cardId = await seedCardWithScans(page.request);
+    await sql(`INSERT INTO dc_bookings (id, card_id, code, patient_name, patient_phone, booking_date, booking_time) VALUES
+      (gen_random_uuid(), $1, 'BK-OLDXX', 'مريض قديم', '01000000001', (now() AT TIME ZONE 'Africa/Cairo')::date - 90, '10:00'),
+      (gen_random_uuid(), $1, 'BK-NEWXX', 'مريض جديد', '01000000002', (now() AT TIME ZONE 'Africa/Cairo')::date + 1, '10:00')`, [cardId]);
+    const dry = await (await page.request.get(cron('/api/cron/scan-retention?dryRun=1'), { headers: bearer })).json();
+    expect(dry.wouldDelete, '2 expired scans + 1 expired booking').toBe(3);
+    const real = await (await page.request.post(cron('/api/cron/scan-retention'), { headers: bearer })).json();
+    expect(real.deleted).toBe(3);
+    expect((await sql<{ code: string }>(`SELECT code FROM dc_bookings WHERE card_id = $1`, [cardId])).map((r) => r.code)).toEqual(['BK-NEWXX']);
+  });
+
   test('an admin can dry-run from a session; the run is recorded with trigger "admin"', async ({ page }) => {
     await login(page);
     await seedCardWithScans(page.request);
