@@ -26,6 +26,10 @@ export const revokeCard = (...a: Parameters<typeof json.revokeCard>) => impl.rev
 export const createBooking = (...a: Parameters<typeof json.createBooking>) => impl.createBooking(...a);
 export const listBookings = (...a: Parameters<typeof json.listBookings>) => impl.listBookings(...a);
 export const deleteCard = (...a: Parameters<typeof json.deleteCard>) => impl.deleteCard(...a);
+export const grantDoctorAccess = (...a: Parameters<typeof json.grantDoctorAccess>) => impl.grantDoctorAccess(...a);
+export const revokeDoctorAccess = (...a: Parameters<typeof json.revokeDoctorAccess>) => impl.revokeDoctorAccess(...a);
+export const doctorLogin = (...a: Parameters<typeof json.doctorLogin>) => impl.doctorLogin(...a);
+export const getDoctorCard = (...a: Parameters<typeof json.getDoctorCard>) => impl.getDoctorCard(...a);
 export const setProfileStatus =(...a: Parameters<typeof json.setProfileStatus>) => impl.setProfileStatus(...a);
 export const setPrintStatus = (...a: Parameters<typeof json.setPrintStatus>) => impl.setPrintStatus(...a);
 export const setDistributionStatus = (...a: Parameters<typeof json.setDistributionStatus>) => impl.setDistributionStatus(...a);

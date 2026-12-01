@@ -11,7 +11,7 @@ export const CONSENT_TEXT = {
 } as const;
 
 export type ConsentKind = keyof typeof CONSENT_TEXT;
-export type ConsentSource = 'admin-create' | 'admin-edit' | 'admin-publish' | 'admin-unpublish' | 'doctor-claim' | 'import' | 'system';
+export type ConsentSource = 'admin-create' | 'admin-edit' | 'admin-publish' | 'admin-unpublish' | 'doctor-claim' | 'doctor-edit' | 'import' | 'system';
 
 export type Actor = { id: string; name: string; role?: string } | null;
 export type ConsentEvent = {

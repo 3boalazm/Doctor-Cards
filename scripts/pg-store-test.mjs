@@ -198,4 +198,45 @@ assert.equal(await store.cleanupExpiredBookings(), 0);
 await store.deleteCard(clinic.token, null);
 assert.equal((await db.query('SELECT count(*)::int AS n FROM dc_bookings WHERE card_id = $1', [clinic.id])).rows[0].n, 0, 'bookings are deleted with their card');
 
-console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete, bookings + retention');
+// --- doctor self-edit access ---
+const doc = blanks[0].token;
+assert.match(claimed.editCode, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/, 'activation hands the doctor an edit code');
+assert.equal((await store.getAdminCard(doc)).hasDoctorAccess, true);
+assert.equal((await store.listCards()).find((c) => c.token === doc).hasDoctorAccess, true, 'the list shows who has edit access');
+assert.equal((await store.listCards()).find((c) => c.token === blanks[1].token).hasDoctorAccess, false);
+assert.ok(!('editCodeHash' in (await store.getAdminCard(doc))), 'the code hash never leaves the store');
+const login1 = await store.doctorLogin(doc, claimed.editCode.toLowerCase().replace('-', ' '));
+assert.equal(login1.ok, true, 'codes are case- and separator-insensitive');
+assert.ok(await store.getDoctorCard(doc, login1.cardId, login1.version));
+assert.equal(await store.getDoctorCard(blanks[1].token, login1.cardId, login1.version), null, 'a session opens only its own card');
+const doctor = { id: `doctor:${login1.cardId}`, name: 'الطبيب (تعديل ذاتي)', role: 'DOCTOR' };
+const edited = await store.updateCardDetails(doc, { specialty: 'جلدية' }, doctor, 'doctor-edit');
+assert.equal(edited.ok && edited.card.specialty, 'جلدية');
+assert.equal((await store.getPublicCardSnapshot(doc)).specialty, 'جلدية', 'the edit is live on the public profile at once');
+assert.ok((await store.listAudit(20)).some((e) => e.action === 'DOCTOR_UPDATED' && e.actorName === doctor.name), 'audited as the doctor');
+// Reissuing a code ends older sessions and the old code.
+const reissued = await store.grantDoctorAccess(doc, null);
+assert.notEqual(reissued.code, claimed.editCode);
+assert.equal(await store.getDoctorCard(doc, login1.cardId, login1.version), null, 'reissuing ends older sessions');
+assert.equal((await store.doctorLogin(doc, claimed.editCode)).ok, false, 'the old code stops working');
+// Eight wrong codes lock the card for 15 minutes, even for the right code.
+const wrongCode = reissued.code === 'AAAA-AAAA' ? 'BBBB-BBBB' : 'AAAA-AAAA';
+// (the old-code attempt above was failure 1)
+for (let i = 0; i < 7; i++) assert.equal((await store.doctorLogin(doc, wrongCode)).reason, 'code', `failure ${i + 2}`);
+assert.equal((await store.doctorLogin(doc, reissued.code)).reason, 'locked');
+await db.query('UPDATE dc_cards SET edit_locked_until = NULL WHERE token = $1', [doc]);
+const login2 = await store.doctorLogin(doc, reissued.code);
+assert.equal(login2.ok, true);
+// Revoking ends access; unclaimed and suspended cards cannot be edited by a doctor.
+assert.equal(await store.revokeDoctorAccess(doc, null), true);
+assert.equal(await store.getDoctorCard(doc, login2.cardId, login2.version), null, 'revoking ends the session');
+assert.equal((await store.doctorLogin(doc, reissued.code)).reason, 'unavailable');
+assert.equal(await store.revokeDoctorAccess(doc, null), false);
+assert.equal(await store.grantDoctorAccess(blanks[1].token, null), null, 'unclaimed cards cannot get an edit code');
+const again = await store.grantDoctorAccess(doc, null);
+await store.setCardStatus(doc, 'SUSPENDED', null);
+assert.equal((await store.doctorLogin(doc, again.code)).reason, 'unavailable', 'suspended cards cannot be edited');
+await store.setCardStatus(doc, 'ACTIVE', null);
+assert.equal((await store.doctorLogin(doc, again.code)).ok, true);
+
+console.log('PG store tests passed: lifecycle, consent evidence, PIN claim, print jobs, import, admins, analytics, audit, retention, legacy migration, permanent delete, bookings + retention, doctor self-edit');

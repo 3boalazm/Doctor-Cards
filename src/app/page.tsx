@@ -10,17 +10,17 @@ import HoursEditor from '@/components/hours-editor';
 import MedicalLineArt from '@/components/medical-line-art';
 import { useDialog } from '@/components/use-dialog';
 import './admin-theme.css';
-import { Activity, ArrowDownLeft, ArrowLeft, ArrowUpRight, BadgeCheck, Ban, BarChart3, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, CreditCard, Download, ExternalLink, FileOutput, Filter, Globe2, ImagePlus, KeyRound, LayoutDashboard, Plus, Pause, Pencil, Play, Printer, QrCode, Search, Send, ShieldCheck, ScrollText, Stethoscope, Trash2, Upload, Users, X } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowLeft, ArrowUpRight, BadgeCheck, Ban, BarChart3, Check, ChevronLeft, ChevronRight, CircleHelp, Copy, CreditCard, Download, ExternalLink, FileOutput, Filter, Globe2, ImagePlus, KeyRound, LayoutDashboard, Plus, Pause, Pencil, Play, Printer, QrCode, Search, Send, ShieldCheck, ScrollText, Stethoscope, Trash2, Upload, UserPen, UserX, Users, X } from 'lucide-react';
 
 type Card = {
   id: string; doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string;
   clinicAddress: string; mapsUrl: string; website: string; bio: string; serial: string; token: string;
   edition: 'STANDARD' | 'LIMITED' | 'DEMO'; status: 'UNCLAIMED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
   profileStatus: 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED'; printStatus: 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
-  distributionStatus: 'NOT_DISTRIBUTED' | 'DISTRIBUTED'; consentProfile: boolean; consentPhoto: boolean; hasClaimPin: boolean;
+  distributionStatus: 'NOT_DISTRIBUTED' | 'DISTRIBUTED'; consentProfile: boolean; consentPhoto: boolean; hasClaimPin: boolean; hasDoctorAccess: boolean;
   portraitData: string | null; hasPortrait: boolean; createdAt: string; scans?: number; extras?: ProfileExtras;
 };
-type FormValues = Omit<Card, 'id' | 'serial' | 'token' | 'status' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasPortrait' | 'createdAt' | 'scans' | 'extras'> & { extras: ExtrasForm };
+type FormValues = Omit<Card, 'id' | 'serial' | 'token' | 'status' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasDoctorAccess' | 'hasPortrait' | 'createdAt' | 'scans' | 'extras'> & { extras: ExtrasForm };
 // List sections are edited as one-item-per-line text; the API splits and sanitizes them.
 type ExtrasForm = Omit<ProfileExtras, 'workplaces' | 'credentials' | 'services' | 'insurance'> & { workplaces: string; credentials: string; services: string; insurance: string };
 const toExtrasForm = (extras?: ProfileExtras): ExtrasForm => ({ workplaces: (extras?.workplaces ?? []).join('\n'), bookingUrl: extras?.bookingUrl ?? '', bookingPhone: extras?.bookingPhone ?? '', hours: extras?.hours?.length ? fullWeek(extras.hours) : defaultHours(), hoursNote: extras?.hoursNote ?? '', credentials: (extras?.credentials ?? []).join('\n'), services: (extras?.services ?? []).join('\n'), fees: { consultation: extras?.fees?.consultation ?? '', followUp: extras?.fees?.followUp ?? '' }, insurance: (extras?.insurance ?? []).join('\n') });
@@ -65,6 +65,7 @@ export default function Home() {
   const [importResult, setImportResult] = useState<{ created: number; serials: string[]; errors: { row: number; reason: string }[] } | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [pinsModal, setPinsModal] = useState<{ title: string; entries: { serial: string; pin: string }[] } | null>(null);
+  const [accessModal, setAccessModal] = useState<{ serial: string; code: string; link: string; name: string } | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkCount, setBulkCount] = useState(8);
   const [editing, setEditing] = useState<Card | null>(null);
@@ -89,6 +90,7 @@ export default function Home() {
   const bulkDialog = useDialog<HTMLFormElement>(bulkOpen, () => setBulkOpen(false));
   const importDialog = useDialog<HTMLDivElement>(importOpen, () => setImportOpen(false));
   const pinsDialog = useDialog<HTMLDivElement>(Boolean(pinsModal), () => setPinsModal(null));
+  const accessDialog = useDialog<HTMLDivElement>(Boolean(accessModal), () => setAccessModal(null));
   const wizardDialog = useDialog<HTMLFormElement>(open, () => setOpen(false));
   const qrDialog = useDialog<HTMLDivElement>(Boolean(qr), () => setQr(null));
   // Card popup: the table row stays simple; every action lives here with its label.
@@ -226,6 +228,21 @@ export default function Home() {
     if (!response.ok) { notify(result?.error || 'تعذر توليد الكود.', 'error'); return; }
     setPinsModal({ title: `كود التفعيل الجديد — ${result.serial}`, entries: [{ serial: result.serial, pin: result.pin }] });
     await load();
+  };
+  const grantDoctorAccess = async (card: Card) => {
+    if (card.hasDoctorAccess && !window.confirm(`إصدار كود تعديل جديد للكارت ${card.serial}؟ الكود القديم هيتلغى والدكتور هيخرج من أي جهاز داخل بيه.`)) return;
+    const response = await fetch(`/api/cards/${card.token}/doctor-access`, { method: 'POST' });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) { notify(result?.error || 'تعذر إصدار كود التعديل.', 'error'); return; }
+    setAccessModal({ serial: result.serial, code: result.code, link: `${window.location.origin}/c/${card.token}/edit`, name: card.doctorNameAr });
+    await load();
+  };
+  const revokeDoctorAccess = async (card: Card) => {
+    if (!window.confirm(`سحب صلاحية التعديل من دكتور الكارت ${card.serial}؟ الكود هيبطل يشتغل فورًا.`)) return;
+    const response = await fetch(`/api/cards/${card.token}/doctor-access`, { method: 'DELETE' });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) { notify(result?.error || 'تعذر سحب الصلاحية.', 'error'); return; }
+    await load(); notify('اتسحبت صلاحية التعديل من الدكتور.');
   };
   const cardAction = async (card: Card, body: Record<string, unknown>, successMessage: string) => {
     try {
@@ -400,6 +417,11 @@ export default function Home() {
       <div className="bulk-actions"><button type="button" className="secondary-button" onClick={downloadPinsCsv}><Download size={15}/> تنزيل CSV</button><button type="button" className="primary-button" onClick={() => setPinsModal(null)}><Check size={16}/> حفظت الأكواد</button></div>
     </div></div>}
 
+    {accessModal && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setAccessModal(null); }}><div ref={accessDialog} role="dialog" aria-modal="true" aria-labelledby="access-title" className="bulk-modal pins-modal"><button type="button" className="close-button bulk-close" onClick={() => setAccessModal(null)} aria-label="إغلاق"><X size={18}/></button><div className="bulk-icon"><UserPen size={22}/></div><span className="modal-kicker">DOCTOR EDIT ACCESS</span><h2 id="access-title">كود تعديل الدكتور — {accessModal.serial}</h2><p>ابعت الكود والرابط للدكتور. يقدر يعدّل بيانات الكارت ده بس، والتعديل بيظهر على صفحته فورًا. الكود ده مش هيظهر تاني — لو ضاع اعمل كود جديد.</p>
+      <div className="pin-list"><div className="pin-row" dir="ltr"><span className="serial">{accessModal.serial}</span><b>{accessModal.code}</b><button className="icon-mini" onClick={() => void copy(accessModal.code, 'اتنسخ الكود.')} aria-label="نسخ الكود"><Copy size={13}/></button></div></div>
+      <div className="bulk-actions"><button type="button" className="secondary-button" onClick={() => void copy(`رابط تعديل بيانات كارتك${accessModal.name ? ` (${accessModal.name})` : ''}:\n${accessModal.link}\nكود التعديل: ${accessModal.code}`, 'اتنسخت الرسالة — ابعتها للدكتور.')}><Send size={15}/> نسخ رسالة للدكتور</button><button type="button" className="primary-button" onClick={() => setAccessModal(null)}><Check size={16}/> تمام</button></div>
+    </div></div>}
+
     {open && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}><form ref={wizardDialog} role="dialog" aria-modal="true" aria-labelledby="wizard-title" className="modal wizard-modal" onSubmit={submitWizard}><div className="modal-head"><div><span className="modal-kicker">{editing ? `تعديل ${editing.serial}` : 'ملف جديد'}</span><h2 id="wizard-title">{editing ? 'تعديل البروفايل' : 'إضافة دكتور'}</h2></div><button type="button" className="close-button" onClick={() => setOpen(false)} aria-label="إغلاق"><X size={19}/></button></div>
       <ol className="wizard-steps">{wizardSteps.map((label, index) => <li key={label} className={`wizard-step${wizardStep === index ? ' active' : ''}${wizardStep > index ? ' done' : ''}`}><button type="button" onClick={() => setWizardStep(index)}><span className="wizard-dot">{wizardStep > index ? <Check size={12}/> : index + 1}</span><span className="wizard-label">{label}</span></button>{index < wizardSteps.length - 1 && <ChevronRight size={13} className="wizard-sep"/>}</li>)}</ol>
       <div className="form-scroll">
@@ -458,6 +480,8 @@ export default function Home() {
         {panelCard.status !== 'UNCLAIMED' && panelCard.status !== 'REVOKED' && <button type="button" className="panel-action" onClick={() => void cardAction(panelCard, { action: 'toggle-status', status: panelCard.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' }, panelCard.status === 'ACTIVE' ? 'تم إيقاف الكارت.' : 'تم تفعيل الكارت.')}>{panelCard.status === 'ACTIVE' ? <Pause size={16}/> : <Play size={16}/>}<span>{panelCard.status === 'ACTIVE' ? 'إيقاف الكارت' : 'تفعيل الكارت'}</span></button>}
         <button type="button" className="panel-action" disabled={panelCard.status === 'REVOKED'} onClick={() => void cardAction(panelCard, { action: 'toggle-distribution', distributionStatus: panelCard.distributionStatus === 'DISTRIBUTED' ? 'NOT_DISTRIBUTED' : 'DISTRIBUTED' }, 'تم تحديث حالة التوزيع.')}><Send size={16}/><span>{panelCard.distributionStatus === 'DISTRIBUTED' ? 'إلغاء تسجيل التسليم' : 'تسجيل التسليم'}</span></button>
         {panelCard.status === 'UNCLAIMED' && <button type="button" className="panel-action" onClick={() => { const card = panelCard; closePanel(); void resetPin(card); }}><KeyRound size={16}/><span>إعادة توليد كود التفعيل</span></button>}
+        {panelCard.status !== 'UNCLAIMED' && panelCard.status !== 'REVOKED' && <button type="button" className="panel-action" onClick={() => { const card = panelCard; closePanel(); void grantDoctorAccess(card); }}><UserPen size={16}/><span>{panelCard.hasDoctorAccess ? 'كود تعديل جديد للدكتور' : 'صلاحية تعديل للدكتور'}<small>{panelCard.hasDoctorAccess ? 'الدكتور معاه كود حاليًا — الجديد بيلغي القديم' : 'الدكتور يعدّل بيانات كارته بنفسه'}</small></span></button>}
+        {panelCard.hasDoctorAccess && <button type="button" className="panel-action" onClick={() => void revokeDoctorAccess(panelCard)}><UserX size={16}/><span>سحب صلاحية تعديل الدكتور</span></button>}
         <button type="button" className="panel-action" onClick={() => void copy(`${window.location.origin}/c/${panelCard.token}`)}><Copy size={16}/><span>نسخ الرابط</span></button>
       </div>
       <div className="card-panel-danger">

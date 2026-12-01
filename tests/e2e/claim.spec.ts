@@ -1,4 +1,4 @@
-import { test, expect, login, findCard, alertMessage } from './support/fixtures';
+import { test, expect, login, findCard, alertMessage, expectNoA11yViolations } from './support/fixtures';
 import type { Page } from '@playwright/test';
 
 async function generateBlankCard(page: Page) {
@@ -36,7 +36,15 @@ test.describe('P0 · blank cards: PIN-gated claim and lockout', () => {
 
     await doctor.getByLabel('كود التفعيل *').fill(pin);
     await doctor.getByRole('button', { name: /تفعيل الكارت ونشر البروفايل/ }).click();
+    // Activation hands the doctor a personal edit code (shown once) and signs this device in for editing.
+    await expect(doctor.getByRole('heading', { level: 1, name: 'كارتك اتفعّل' })).toBeVisible();
+    expect((await doctor.locator('.edit-code-box b').innerText()).trim()).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    await expectNoA11yViolations(doctor, 'claim-done');
+    await doctor.getByRole('button', { name: 'عرض البروفايل' }).click();
     await expect(doctor.getByRole('heading', { level: 1, name: /د. مفعّل اختبار/ })).toBeVisible();
+    await doctor.goto(`/c/${token}/edit`);
+    await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' })).toBeVisible();
+    await expect(doctor.getByLabel('اسم الدكتور بالعربي *')).toHaveValue('د. مفعّل اختبار');
 
     const card = await findCard(page.request, (c) => c.token === token);
     expect(card.status).toBe('ACTIVE');

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { DoctorCard, ListedCard, AdminSummary, PrintJob, AnalyticsSummary, ProfileStatus, PrintStatus, ClaimResult } from './store-json';
+import type { DoctorCard, ListedCard, AdminSummary, PrintJob, AnalyticsSummary, ProfileStatus, PrintStatus, ClaimResult, DoctorLoginResult } from './store-json';
 import type { ConsentEvent, ConsentSource, Actor } from './consent';
 import type { AuditEntry } from './audit';
 import { normalizeExtras } from './profile-extras.ts'; // explicit extension: loaded directly by Node in scripts/pg-store-test.mjs
@@ -8,9 +8,10 @@ import { hashPassword, verifyPassword } from './passwords.ts';
 import { CONSENT_TEXT_VERSION, consentActorName } from './consent.ts';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention.ts';
 import { bookingCode, bookingRetentionCutoff, type Booking, type BookingInput } from './booking.ts';
+import { EDIT_LOCK_MINUTES, EDIT_MAX_FAILURES, generateEditCode, hashEditCode, verifyEditCode } from './doctor-access.ts';
 
 export type Query = (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
-type Create = Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus };
+type Create = Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasDoctorAccess'> & { profileStatus?: ProfileStatus };
 type DetailsPatch = Partial<Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'edition' | 'consentProfile' | 'consentPhoto'>>;
 export type DisableResult = { ok: true; admin: AdminSummary } | { ok: false; reason: 'not-found' | 'last-owner' };
 
@@ -93,6 +94,13 @@ CREATE TABLE IF NOT EXISTS dc_bookings (
 );
 CREATE INDEX IF NOT EXISTS dc_bookings_card ON dc_bookings(card_id, created_at DESC);`;
 
+/** Migration 4 — doctor self-edit access: scrypt hash of the edit code, lockout counters, session version. */
+const DOCTOR_ACCESS = `
+ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS edit_code_hash text;
+ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS edit_failures integer NOT NULL DEFAULT 0;
+ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS edit_locked_until timestamptz;
+ALTER TABLE dc_cards ADD COLUMN IF NOT EXISTS edit_version integer NOT NULL DEFAULT 0;`;
+
 export type Migration = { version: number; name: string; sql: string };
 /**
  * Append-only, versions 1..n without gaps. Never edit a released migration — add a new version. Each runs
@@ -104,6 +112,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline', sql: BASELINE },
   { version: 2, name: 'retention_runs', sql: RETENTION_RUNS },
   { version: 3, name: 'bookings', sql: BOOKINGS },
+  { version: 4, name: 'doctor_access', sql: DOCTOR_ACCESS },
 ];
 /** Latest schema version this code expects. */
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -170,19 +179,21 @@ const PUBLIC_COLS = 'id, token, serial, doctor_name_ar, doctor_name_en, specialt
 const LIST_COLS = PUBLIC_COLS.split(', ').map((c) => `c.${c}`).join(', ');
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? new Date(String(v)).toISOString() : undefined);
 type Row = Record<string, unknown>;
-function toStored(r: Row): DoctorCard & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null } {
+type AccessFields = { editCodeHash: string | null; editFailures: number; editLockedUntil: string | null; editVersion: number };
+function toStored(r: Row): DoctorCard & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null } & AccessFields {
   const claimPin = r.claim_pin == null ? null : String(r.claim_pin);
   return {
     id: String(r.id), token: String(r.token), serial: String(r.serial), doctorNameAr: String(r.doctor_name_ar), doctorNameEn: String(r.doctor_name_en), specialty: String(r.specialty), phone: String(r.phone), whatsapp: String(r.whatsapp), email: String(r.email), clinicAddress: String(r.clinic_address), mapsUrl: String(r.maps_url), website: String(r.website), bio: String(r.bio),
     portraitData: r.portrait_data == null ? null : String(r.portrait_data), extras: normalizeExtras(r.extras),
     edition: r.edition as DoctorCard['edition'], status: r.status as DoctorCard['status'], profileStatus: (r.profile_status ?? 'DRAFT') as ProfileStatus, printStatus: (r.print_status ?? 'NOT_PRINTED') as PrintStatus,
     distributionStatus: r.distribution_status as DoctorCard['distributionStatus'], distributedAt: iso(r.distributed_at),
-    consentProfile: Boolean(r.consent_profile), consentPhoto: Boolean(r.consent_photo), hasClaimPin: Boolean(claimPin), createdAt: iso(r.created_at)!,
+    consentProfile: Boolean(r.consent_profile), consentPhoto: Boolean(r.consent_photo), hasClaimPin: Boolean(claimPin ?? r.has_claim_pin), hasDoctorAccess: Boolean(r.edit_code_hash ?? r.has_doctor_access), createdAt: iso(r.created_at)!,
     claimPin, claimFailures: Number(r.claim_failures ?? 0), claimLockedUntil: iso(r.claim_locked_until) ?? null,
+    editCodeHash: r.edit_code_hash == null ? null : String(r.edit_code_hash), editFailures: Number(r.edit_failures ?? 0), editLockedUntil: iso(r.edit_locked_until) ?? null, editVersion: Number(r.edit_version ?? 0),
   };
 }
 function toCard(r: Row): DoctorCard {
-  const { claimPin, claimFailures, claimLockedUntil, ...card } = toStored(r);
+  const { claimPin, claimFailures, claimLockedUntil, editCodeHash, editFailures, editLockedUntil, editVersion, ...card } = toStored(r);
   return card;
 }
 const adminRow = (r: Row): AdminSummary => ({ id: String(r.id), username: String(r.username), displayName: String(r.display_name), role: r.role as AdminSummary['role'], createdAt: iso(r.created_at)!, disabledAt: iso(r.disabled_at) ?? null });
@@ -224,7 +235,7 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
   return {
     async listCards(): Promise<ListedCard[]> {
       await init();
-      const { rows } = await query(`SELECT ${LIST_COLS}, (c.claim_pin IS NOT NULL) AS has_claim_pin, (c.portrait_data IS NOT NULL) AS has_portrait, COALESCE((SELECT SUM(count) FROM dc_monthly m WHERE m.card_id = c.id), 0)::int AS scans FROM dc_cards c ORDER BY c.created_at DESC`);
+      const { rows } = await query(`SELECT ${LIST_COLS}, (c.claim_pin IS NOT NULL) AS has_claim_pin, (c.edit_code_hash IS NOT NULL) AS has_doctor_access, (c.portrait_data IS NOT NULL) AS has_portrait, COALESCE((SELECT SUM(count) FROM dc_monthly m WHERE m.card_id = c.id), 0)::int AS scans FROM dc_cards c ORDER BY c.created_at DESC`);
       return rows.map((r) => { const card = toCard(r); return { ...card, portraitData: null, hasPortrait: Boolean(r.has_portrait), scans: Number(r.scans) }; });
     },
     async getAdminCard(token: string) {
@@ -285,7 +296,7 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
       await query(`DELETE FROM dc_scans WHERE at < now() - interval '60 days'`);
       return true;
     },
-    async claimUnclaimedCard(token: string, profile: Omit<DoctorCard, 'id' | 'token' | 'serial' | 'edition' | 'status' | 'distributionStatus' | 'distributedAt' | 'createdAt' | 'consentProfile' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'scans'>, pin: unknown): Promise<ClaimResult> {
+    async claimUnclaimedCard(token: string, profile: Omit<DoctorCard, 'id' | 'token' | 'serial' | 'edition' | 'status' | 'distributionStatus' | 'distributedAt' | 'createdAt' | 'consentProfile' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasDoctorAccess' | 'scans'>, pin: unknown): Promise<ClaimResult> {
       await init();
       const row = await cardRowByToken(token);
       if (!row || row.status !== 'UNCLAIMED') return { ok: false, reason: 'not-found' };
@@ -303,14 +314,16 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
         return { ok: false, reason: 'pin' };
       }
       const before = { consentProfile: Boolean(row.consent_profile), consentPhoto: Boolean(row.consent_photo) };
-      const { rows } = await query(`UPDATE dc_cards SET doctor_name_ar=$2,doctor_name_en=$3,specialty=$4,phone=$5,whatsapp=$6,email=$7,clinic_address=$8,maps_url=$9,website=$10,bio=$11,portrait_data=$12,consent_photo=$13,extras=$14::jsonb,consent_profile=true,status='ACTIVE',profile_status='PUBLISHED',claim_failures=0,claim_locked_until=NULL WHERE id=$1 AND status='UNCLAIMED' RETURNING *`, [row.id, profile.doctorNameAr, profile.doctorNameEn, profile.specialty, profile.phone, profile.whatsapp, profile.email, profile.clinicAddress, profile.mapsUrl, profile.website, profile.bio, profile.portraitData, profile.consentPhoto, JSON.stringify(profile.extras ?? {})]);
+      // Activating doctors get their self-edit code at once, so they can keep the profile up to date later.
+      const editCode = generateEditCode();
+      const { rows } = await query(`UPDATE dc_cards SET doctor_name_ar=$2,doctor_name_en=$3,specialty=$4,phone=$5,whatsapp=$6,email=$7,clinic_address=$8,maps_url=$9,website=$10,bio=$11,portrait_data=$12,consent_photo=$13,extras=$14::jsonb,consent_profile=true,status='ACTIVE',profile_status='PUBLISHED',claim_failures=0,claim_locked_until=NULL,edit_code_hash=$15,edit_failures=0,edit_locked_until=NULL,edit_version=edit_version+1 WHERE id=$1 AND status='UNCLAIMED' RETURNING *`, [row.id, profile.doctorNameAr, profile.doctorNameEn, profile.specialty, profile.phone, profile.whatsapp, profile.email, profile.clinicAddress, profile.mapsUrl, profile.website, profile.bio, profile.portraitData, profile.consentPhoto, JSON.stringify(profile.extras ?? {}), hashEditCode(editCode)]);
       if (!rows[0]) return { ok: false, reason: 'not-found' };
       const card = toStored(rows[0]);
       await insertConsentEvents(card.id, card.serial, before, { consentProfile: true, consentPhoto: card.consentPhoto }, 'doctor-claim', null);
       await insertAudit('CARD_CLAIMED', null, card.id, `الطبيب فعّل الكارت ${card.serial} ونشر البروفايل`);
-      return { ok: true, card: toCard(rows[0]) };
+      return { ok: true, card: toCard(rows[0]), editCode, editVersion: card.editVersion };
     },
-    async updateCardDetails(token: string, patch: DetailsPatch, actor: Actor): Promise<{ ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'revoked' }> {
+    async updateCardDetails(token: string, patch: DetailsPatch, actor: Actor, source: ConsentSource = 'admin-edit'): Promise<{ ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'revoked' }> {
       await init();
       const row = await cardRowByToken(token);
       if (!row) return { ok: false, reason: 'not-found' };
@@ -332,9 +345,49 @@ export function createPgStore(query: Query, options: { manageSchema?: boolean; t
       }
       const updatedFinal = await cardRowByToken(token);
       const finalCard = toStored(updatedFinal!);
-      await insertConsentEvents(finalCard.id, finalCard.serial, { consentProfile: Boolean(row.consent_profile), consentPhoto: Boolean(row.consent_photo) }, { consentProfile: finalCard.consentProfile, consentPhoto: finalCard.consentPhoto }, 'admin-edit', actor);
-      await insertAudit('CARD_UPDATED', actor, finalCard.id, `تعديل بيانات الطبيب في الكارت ${finalCard.serial}`);
+      await insertConsentEvents(finalCard.id, finalCard.serial, { consentProfile: Boolean(row.consent_profile), consentPhoto: Boolean(row.consent_photo) }, { consentProfile: finalCard.consentProfile, consentPhoto: finalCard.consentPhoto }, source, actor);
+      await insertAudit(source === 'doctor-edit' ? 'DOCTOR_UPDATED' : 'CARD_UPDATED', actor, finalCard.id, source === 'doctor-edit' ? `الطبيب عدّل بياناته في الكارت ${finalCard.serial}` : `تعديل بيانات الطبيب في الكارت ${finalCard.serial}`);
       return { ok: true, card: toCard(updatedFinal!) };
+    },
+    async grantDoctorAccess(token: string, actor: Actor): Promise<{ code: string; serial: string } | null> {
+      await init();
+      const code = generateEditCode();
+      const { rows } = await query(`UPDATE dc_cards SET edit_code_hash = $2, edit_failures = 0, edit_locked_until = NULL, edit_version = edit_version + 1 WHERE token = $1 AND status NOT IN ('UNCLAIMED','REVOKED') RETURNING id, serial`, [token, hashEditCode(code)]);
+      if (!rows[0]) return null;
+      await insertAudit('DOCTOR_ACCESS_GRANTED', actor, String(rows[0].id), `إصدار كود تعديل للطبيب على الكارت ${String(rows[0].serial)}`);
+      return { code, serial: String(rows[0].serial) };
+    },
+    async revokeDoctorAccess(token: string, actor: Actor): Promise<boolean> {
+      await init();
+      const { rows } = await query(`UPDATE dc_cards SET edit_code_hash = NULL, edit_failures = 0, edit_locked_until = NULL, edit_version = edit_version + 1 WHERE token = $1 AND edit_code_hash IS NOT NULL RETURNING id, serial`, [token]);
+      if (!rows[0]) return false;
+      await insertAudit('DOCTOR_ACCESS_REVOKED', actor, String(rows[0].id), `سحب صلاحية تعديل الطبيب على الكارت ${String(rows[0].serial)}`);
+      return true;
+    },
+    async doctorLogin(token: string, code: unknown): Promise<DoctorLoginResult> {
+      await init();
+      const row = await cardRowByToken(token);
+      if (!row || row.status !== 'ACTIVE' || !row.edit_code_hash) return { ok: false, reason: 'unavailable' };
+      const lockedUntil = iso(row.edit_locked_until);
+      if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) return { ok: false, reason: 'locked', lockedUntil };
+      if (!verifyEditCode(code, String(row.edit_code_hash))) {
+        // Atomic increment + conditional lockout in one statement, as for activation PINs.
+        await query(
+          `UPDATE dc_cards
+             SET edit_failures = CASE WHEN edit_failures + 1 >= $2 THEN 0 ELSE edit_failures + 1 END,
+                 edit_locked_until = CASE WHEN edit_failures + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE edit_locked_until END
+           WHERE id = $1`, [row.id, EDIT_MAX_FAILURES, EDIT_LOCK_MINUTES]);
+        await insertAudit('DOCTOR_LOGIN_FAILED', null, String(row.id), `كود تعديل خاطئ للكارت ${String(row.serial)}`);
+        return { ok: false, reason: 'code' };
+      }
+      await query(`UPDATE dc_cards SET edit_failures = 0, edit_locked_until = NULL WHERE id = $1`, [row.id]);
+      await insertAudit('DOCTOR_LOGIN', null, String(row.id), `الطبيب دخل لتعديل بيانات الكارت ${String(row.serial)}`);
+      return { ok: true, cardId: String(row.id), version: Number(row.edit_version) };
+    },
+    async getDoctorCard(token: string, cardId: string, version: number): Promise<DoctorCard | null> {
+      await init();
+      const { rows } = await query(`SELECT * FROM dc_cards WHERE token = $1 AND id::text = $2 AND status = 'ACTIVE' AND edit_code_hash IS NOT NULL AND edit_version = $3`, [token, cardId, version]);
+      return rows[0] ? toCard(rows[0]) : null;
     },
     async updateCard(token: string, patch: Partial<Pick<DoctorCard, 'edition' | 'distributionStatus' | 'consentProfile' | 'consentPhoto'>>, actor: Actor = null) {
       await init();

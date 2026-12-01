@@ -8,6 +8,7 @@ import type { AuditEntry } from './audit';
 import { hashPassword, verifyPassword } from './passwords';
 import { RETENTION_STUCK_MINUTES, type RetentionOutcome, type RetentionOverview, type RetentionRun, type RetentionTrigger } from './retention';
 import { bookingCode, bookingRetentionCutoff, type Booking, type BookingInput } from './booking';
+import { EDIT_LOCK_MINUTES, EDIT_MAX_FAILURES, generateEditCode, hashEditCode, verifyEditCode } from './doctor-access';
 
 export type ProfileStatus = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
 export type PrintStatus = 'NOT_PRINTED' | 'READY_FOR_PRINT' | 'PRINTED';
@@ -41,6 +42,8 @@ export type DoctorCard = {
   consentPhoto: boolean;
   /** True when an activation PIN is set. The PIN itself is never exposed by list APIs. */
   hasClaimPin: boolean;
+  /** True when the doctor holds a self-edit code for this card. The code itself is never stored in clear. */
+  hasDoctorAccess: boolean;
   createdAt: string;
 };
 /** Card row as the management UI lists it: no portrait bytes, per-card scan totals. */
@@ -55,7 +58,9 @@ export type AnalyticsSummary = {
   monthly: MonthlyScans[]; topCards: { serial: string; name: string; scans: number }[];
 };
 type ScanEvent = { cardId: string; at: string };
-type StoredCard = Omit<DoctorCard, 'hasClaimPin'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null };
+type DoctorAccessFields = { editCodeHash: string | null; editFailures: number; editLockedUntil: string | null; editVersion: number };
+type StoredCard = Omit<DoctorCard, 'hasClaimPin' | 'hasDoctorAccess'> & { claimPin: string | null; claimFailures: number; claimLockedUntil: string | null } & DoctorAccessFields;
+const noDoctorAccess = (): DoctorAccessFields => ({ editCodeHash: null, editFailures: 0, editLockedUntil: null, editVersion: 0 });
 type Store = { cards: StoredCard[]; scans: ScanEvent[]; monthly: Record<string, number>; admins: StoredAdmin[]; consents: ConsentEvent[]; audit: AuditEntry[]; printJobs: PrintJob[]; retentionRuns: RetentionRun[]; bookings: Booking[] };
 
 // DC_DATA_DIR lets browser E2E runs use a fresh, throwaway store (tests/e2e); default is ./.data for local dev.
@@ -84,6 +89,10 @@ async function readStore(): Promise<Store> {
         claimPin: card.claimPin ?? null,
         claimFailures: card.claimFailures ?? 0,
         claimLockedUntil: card.claimLockedUntil ?? null,
+        editCodeHash: card.editCodeHash ?? null,
+        editFailures: card.editFailures ?? 0,
+        editLockedUntil: card.editLockedUntil ?? null,
+        editVersion: card.editVersion ?? 0,
       };
     });
     return { cards, scans: raw.scans ?? [], monthly: raw.monthly ?? {}, admins: raw.admins ?? [], consents: raw.consents ?? [], audit: raw.audit ?? [], printJobs: raw.printJobs ?? [], retentionRuns: raw.retentionRuns ?? [], bookings: raw.bookings ?? [] };
@@ -114,8 +123,8 @@ async function mutate<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
 }
 
 const publicCard = (card: StoredCard): DoctorCard => {
-  const { claimPin, claimFailures, claimLockedUntil, ...rest } = card;
-  return { ...rest, hasClaimPin: Boolean(claimPin) };
+  const { claimPin, claimFailures, claimLockedUntil, editCodeHash, editFailures, editLockedUntil, editVersion, ...rest } = card;
+  return { ...rest, hasClaimPin: Boolean(claimPin), hasDoctorAccess: Boolean(editCodeHash) };
 };
 const adminSummary = ({ passwordHash, ...admin }: StoredAdmin): AdminSummary => admin;
 function auditEntry(store: Store, action: string, actor: Actor, card: StoredCard | null, details: string): AuditEntry {
@@ -217,12 +226,12 @@ export async function getAdminCard(token: string) {
   const card = store.cards.find((item) => item.token === token);
   return card ? publicCard(card) : null;
 }
-export async function createCard(input: Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin'> & { profileStatus?: ProfileStatus }, actor: Actor) {
+export async function createCard(input: Omit<DoctorCard, 'id' | 'token' | 'createdAt' | 'status' | 'serial' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasDoctorAccess'> & { profileStatus?: ProfileStatus }, actor: Actor) {
   return mutate((store) => {
     const prefix = input.edition === 'LIMITED' ? 'AZM-L' : input.edition === 'DEMO' ? 'AZM-D' : 'AZM-S';
     const consentProfile = Boolean(input.consentProfile);
     const profileStatus: ProfileStatus = input.profileStatus === 'PUBLISHED' && consentProfile ? 'PUBLISHED' : 'DRAFT';
-    const card: StoredCard = { ...input, profileStatus, printStatus: 'NOT_PRINTED', id: randomUUID(), serial: nextSerial(store, prefix), token: randomBytes(24).toString('base64url'), status: 'ACTIVE', distributionStatus: 'NOT_DISTRIBUTED', createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null };
+    const card: StoredCard = { ...input, profileStatus, printStatus: 'NOT_PRINTED', id: randomUUID(), serial: nextSerial(store, prefix), token: randomBytes(24).toString('base64url'), status: 'ACTIVE', distributionStatus: 'NOT_DISTRIBUTED', createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null, ...noDoctorAccess() };
     store.cards.unshift(card);
     consentEvents(store, card, { consentProfile: false, consentPhoto: false }, 'admin-create', actor);
     auditEntry(store, 'CARD_CREATED', actor, card, `إنشاء كارت ${card.serial} (${input.edition}) — ${profileStatus === 'PUBLISHED' ? 'منشور' : 'مسودة'}`);
@@ -241,7 +250,7 @@ export async function createBlankCards(count: number, actor: Actor) {
         id: randomUUID(), token: randomBytes(24).toString('base64url'), serial,
         doctorNameAr: '', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', portraitData: null, extras: emptyExtras(),
         edition: 'STANDARD', status: 'UNCLAIMED', profileStatus: 'DRAFT', printStatus: 'NOT_PRINTED', distributionStatus: 'NOT_DISTRIBUTED', consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(),
-        claimPin: encryptClaimPin(pin), claimFailures: 0, claimLockedUntil: null,
+        claimPin: encryptClaimPin(pin), claimFailures: 0, claimLockedUntil: null, ...noDoctorAccess(),
       };
       return { card, pin };
     });
@@ -280,7 +289,7 @@ export async function recordScan(token: string) {
   });
 }
 type ClaimInput = Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'consentPhoto'>;
-export type ClaimResult = { ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'pin' | 'locked' | 'missing-pin'; lockedUntil?: string };
+export type ClaimResult = { ok: true; card: DoctorCard; editCode: string; editVersion: number } | { ok: false; reason: 'not-found' | 'pin' | 'locked' | 'missing-pin'; lockedUntil?: string };
 export async function claimUnclaimedCard(token: string, profile: ClaimInput, pin: unknown): Promise<ClaimResult> {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token && item.status === 'UNCLAIMED');
@@ -294,14 +303,16 @@ export async function claimUnclaimedCard(token: string, profile: ClaimInput, pin
       return { ok: false, reason: 'pin' };
     }
     const before = { consentProfile: card.consentProfile, consentPhoto: card.consentPhoto };
-    Object.assign(card, profile, { consentProfile: true, status: 'ACTIVE' as CardStatus, profileStatus: 'PUBLISHED' as ProfileStatus, claimFailures: 0, claimLockedUntil: null });
+    // Activating doctors get their self-edit code at once, so they can keep the profile up to date later.
+    const editCode = generateEditCode();
+    Object.assign(card, profile, { consentProfile: true, status: 'ACTIVE' as CardStatus, profileStatus: 'PUBLISHED' as ProfileStatus, claimFailures: 0, claimLockedUntil: null, editCodeHash: hashEditCode(editCode), editFailures: 0, editLockedUntil: null, editVersion: card.editVersion + 1 });
     consentEvents(store, card, before, 'doctor-claim', null);
     auditEntry(store, 'CARD_CLAIMED', null, card, `الطبيب فعّل الكارت ${card.serial} ونشر البروفايل`);
-    return { ok: true, card: publicCard(card) };
+    return { ok: true, card: publicCard(card), editCode, editVersion: card.editVersion };
   });
 }
 type DetailsPatch = Partial<Pick<DoctorCard, 'doctorNameAr' | 'doctorNameEn' | 'specialty' | 'phone' | 'whatsapp' | 'email' | 'clinicAddress' | 'mapsUrl' | 'website' | 'bio' | 'portraitData' | 'extras' | 'edition' | 'consentProfile' | 'consentPhoto'>>;
-export async function updateCardDetails(token: string, patch: DetailsPatch, actor: Actor): Promise<{ ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'revoked' }> {
+export async function updateCardDetails(token: string, patch: DetailsPatch, actor: Actor, source: ConsentSource = 'admin-edit'): Promise<{ ok: true; card: DoctorCard } | { ok: false; reason: 'not-found' | 'revoked' }> {
   return mutate((store) => {
     const card = store.cards.find((item) => item.token === token);
     if (!card) return { ok: false, reason: 'not-found' };
@@ -313,10 +324,53 @@ export async function updateCardDetails(token: string, patch: DetailsPatch, acto
       card.profileStatus = 'UNPUBLISHED';
       auditEntry(store, 'PROFILE_UNPUBLISHED', actor, card, 'سحب موافقة البروفايل — أُلغي النشر تلقائيًا');
     }
-    consentEvents(store, card, before, 'admin-edit', actor);
-    auditEntry(store, 'CARD_UPDATED', actor, card, `تعديل بيانات الطبيب في الكارت ${card.serial}`);
+    consentEvents(store, card, before, source, actor);
+    auditEntry(store, source === 'doctor-edit' ? 'DOCTOR_UPDATED' : 'CARD_UPDATED', actor, card, source === 'doctor-edit' ? `الطبيب عدّل بياناته في الكارت ${card.serial}` : `تعديل بيانات الطبيب في الكارت ${card.serial}`);
     return { ok: true, card: publicCard(card) };
   });
+}
+export type DoctorLoginResult = { ok: true; cardId: string; version: number } | { ok: false; reason: 'unavailable' | 'locked' | 'code'; lockedUntil?: string };
+/** Issues a new self-edit code (shown once). Older codes and sessions stop working. Not for unclaimed or revoked cards. */
+export async function grantDoctorAccess(token: string, actor: Actor): Promise<{ code: string; serial: string } | null> {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status === 'UNCLAIMED' || card.status === 'REVOKED') return null;
+    const code = generateEditCode();
+    Object.assign(card, { editCodeHash: hashEditCode(code), editFailures: 0, editLockedUntil: null, editVersion: card.editVersion + 1 });
+    auditEntry(store, 'DOCTOR_ACCESS_GRANTED', actor, card, `إصدار كود تعديل للطبيب على الكارت ${card.serial}`);
+    return { code, serial: card.serial };
+  });
+}
+export async function revokeDoctorAccess(token: string, actor: Actor): Promise<boolean> {
+  return mutate((store) => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || !card.editCodeHash) return false;
+    Object.assign(card, { editCodeHash: null, editFailures: 0, editLockedUntil: null, editVersion: card.editVersion + 1 });
+    auditEntry(store, 'DOCTOR_ACCESS_REVOKED', actor, card, `سحب صلاحية تعديل الطبيب على الكارت ${card.serial}`);
+    return true;
+  });
+}
+/** Checks a doctor's edit code. Wrong codes count towards a per-card lockout, like activation PINs. */
+export async function doctorLogin(token: string, code: unknown): Promise<DoctorLoginResult> {
+  return mutate((store): DoctorLoginResult => {
+    const card = store.cards.find((item) => item.token === token);
+    if (!card || card.status !== 'ACTIVE' || !card.editCodeHash) return { ok: false, reason: 'unavailable' };
+    if (card.editLockedUntil && new Date(card.editLockedUntil).getTime() > Date.now()) return { ok: false, reason: 'locked', lockedUntil: card.editLockedUntil };
+    if (!verifyEditCode(code, card.editCodeHash)) {
+      card.editFailures += 1;
+      if (card.editFailures >= EDIT_MAX_FAILURES) { card.editLockedUntil = new Date(Date.now() + EDIT_LOCK_MINUTES * 60 * 1000).toISOString(); card.editFailures = 0; }
+      auditEntry(store, 'DOCTOR_LOGIN_FAILED', null, card, `كود تعديل خاطئ للكارت ${card.serial}`);
+      return { ok: false, reason: 'code' };
+    }
+    card.editFailures = 0; card.editLockedUntil = null;
+    auditEntry(store, 'DOCTOR_LOGIN', null, card, `الطبيب دخل لتعديل بيانات الكارت ${card.serial}`);
+    return { ok: true, cardId: card.id, version: card.editVersion };
+  });
+}
+/** The card a doctor session may edit — null once access was revoked/reissued, or the card is not active. */
+export async function getDoctorCard(token: string, cardId: string, version: number): Promise<DoctorCard | null> {
+  const card = (await readStore()).cards.find((item) => item.token === token);
+  return card && card.id === cardId && card.status === 'ACTIVE' && card.editCodeHash && card.editVersion === version ? publicCard(card) : null;
 }
 export async function setCardStatus(token: string, status: 'SUSPENDED' | 'ACTIVE', actor: Actor) {
   return mutate((store) => {
@@ -558,7 +612,7 @@ export async function importCards(rows: { doctorNameAr: string; doctorNameEn: st
       const card: StoredCard = {
         id: randomUUID(), token: randomBytes(24).toString('base64url'), serial,
         ...row, portraitData: null, extras: emptyExtras(), edition: 'STANDARD', status: 'ACTIVE', profileStatus: 'DRAFT', printStatus: 'NOT_PRINTED', distributionStatus: 'NOT_DISTRIBUTED',
-        consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null,
+        consentProfile: false, consentPhoto: false, createdAt: new Date().toISOString(), claimPin: null, claimFailures: 0, claimLockedUntil: null, ...noDoctorAccess(),
       };
       created.push(publicCard(card));
       store.cards.unshift(card);

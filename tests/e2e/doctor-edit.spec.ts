@@ -1,0 +1,100 @@
+import { test, expect, login, createCard, findCard, openCardPanel, alertMessage, auditActions, expectNoA11yViolations, expectNoHorizontalOverflow } from './support/fixtures';
+import type { Page } from '@playwright/test';
+
+const CODE = /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+const otherCode = (code: string) => (code === 'AAAA-AAAA' ? 'BBBB-BBBB' : 'AAAA-AAAA');
+async function signIn(doctor: Page, code: string) {
+  await doctor.getByLabel('كود التعديل').fill(code);
+  await doctor.getByRole('button', { name: 'دخول' }).click();
+}
+
+test.describe('P0 · doctor self-edit', () => {
+  test('the admin issues an edit code; the doctor edits only their own card and the profile updates at once', async ({ page, newUserContext }) => {
+    await login(page);
+    const card = await createCard(page.request, { doctorNameAr: 'د. تعديل ذاتي', specialty: 'باطنة', consentProfile: true, publish: true });
+    await page.reload();
+    const panel = await openCardPanel(page, /د. تعديل ذاتي/);
+    await panel.getByRole('button', { name: /صلاحية تعديل للدكتور/ }).click();
+    const access = page.getByRole('dialog', { name: /كود تعديل الدكتور/ });
+    await expect(access).toBeVisible();
+    const code = (await access.locator('.pin-row b').innerText()).trim();
+    expect(code).toMatch(CODE);
+    await access.getByRole('button', { name: 'تمام' }).click();
+
+    const doctorContext = await newUserContext();
+    const doctor = await doctorContext.newPage();
+    await doctor.goto(`/c/${card.token}`);
+    await doctor.getByRole('link', { name: 'أنت الدكتور؟ عدّل بياناتك' }).click();
+    await expect(doctor.getByRole('heading', { level: 1, name: 'ادخل لتعديل بياناتك' })).toBeVisible();
+    await signIn(doctor, otherCode(code));
+    await expect(alertMessage(doctor)).toContainText('غلط');
+    await signIn(doctor, code.toLowerCase());
+    await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' })).toBeVisible();
+    await expect(doctor.getByLabel('التخصص', { exact: true })).toHaveValue('باطنة');
+    await doctor.getByLabel('التخصص', { exact: true }).fill('أمراض القلب');
+    await doctor.getByRole('button', { name: 'حفظ التعديلات' }).click();
+    await expect(doctor.getByRole('status').filter({ hasText: 'اتحفظ' })).toBeVisible();
+
+    const patient = await (await newUserContext()).newPage();
+    await patient.goto(`/c/${card.token}`);
+    await expect(patient.getByText('أمراض القلب').first(), 'the change is live for patients').toBeVisible();
+
+    await doctor.reload();
+    await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' }), 'the device stays signed in').toBeVisible();
+
+    // The doctor session opens this card only, and nothing in the admin area.
+    const other = await createCard(page.request, { doctorNameAr: 'د. كارت تاني', consentProfile: true, publish: true });
+    expect((await doctorContext.request.get(`/api/cards/${other.token}/doctor`)).status()).toBe(401);
+    expect((await doctorContext.request.put(`/api/cards/${other.token}/doctor`, { data: { doctorNameAr: 'تعديل غير مسموح', consentProfile: true } })).status()).toBe(401);
+    expect((await doctorContext.request.get('/api/cards')).status()).toBe(401);
+    expect((await doctorContext.request.patch(`/api/cards/${card.token}`, { data: { action: 'revoke' } })).status()).toBe(401);
+
+    // A new code from the admin ends the doctor's current session.
+    await page.reload();
+    const again = await openCardPanel(page, /د. تعديل ذاتي/);
+    page.once('dialog', (dialog) => void dialog.accept());
+    await again.getByRole('button', { name: /كود تعديل جديد للدكتور/ }).click();
+    await expect(page.getByRole('dialog', { name: /كود تعديل الدكتور/ })).toBeVisible();
+    expect((await doctorContext.request.get(`/api/cards/${card.token}/doctor`)).status()).toBe(401);
+    expect(await auditActions(page.request)).toEqual(expect.arrayContaining(['DOCTOR_ACCESS_GRANTED', 'DOCTOR_LOGIN_FAILED', 'DOCTOR_LOGIN', 'DOCTOR_UPDATED']));
+  });
+
+  test('a draft card goes live when its doctor saves with consent; revoking access signs the doctor out', async ({ page, newUserContext }) => {
+    await login(page);
+    const card = await createCard(page.request, { doctorNameAr: 'د. مسودة ذاتية' });
+    expect(card.profileStatus).toBe('DRAFT');
+    const { code } = await (await page.request.post(`/api/cards/${card.token}/doctor-access`)).json();
+
+    const doctor = await (await newUserContext()).newPage();
+    await doctor.setViewportSize({ width: 375, height: 812 });
+    await doctor.goto(`/c/${card.token}/edit`);
+    await expect(doctor.getByRole('heading', { level: 1, name: 'ادخل لتعديل بياناتك' })).toBeVisible();
+    await expectNoA11yViolations(doctor, 'doctor-edit-login');
+    await signIn(doctor, code);
+    await expect(doctor.getByText('الصفحة هتتنشر أول ما تحفظ بموافقتك')).toBeVisible();
+    await expectNoA11yViolations(doctor, 'doctor-edit-form');
+    await expectNoHorizontalOverflow(doctor, 'doctor edit form (mobile)');
+
+    await doctor.getByLabel('رقم الهاتف').fill('+201000000099');
+    await doctor.getByRole('checkbox').last().check(); // profile consent
+    await doctor.getByRole('button', { name: 'حفظ التعديلات' }).click();
+    await expect(doctor.getByText('الصفحة منشورة')).toBeVisible();
+    expect((await findCard(page.request, (c) => c.token === card.token)).profileStatus).toBe('PUBLISHED');
+
+    expect((await page.request.delete(`/api/cards/${card.token}/doctor-access`)).status()).toBe(200);
+    await doctor.getByLabel('التخصص', { exact: true }).fill('جلدية');
+    await doctor.getByRole('button', { name: 'حفظ التعديلات' }).click();
+    await expect(doctor.getByRole('heading', { level: 1, name: 'ادخل لتعديل بياناتك' })).toBeVisible();
+    await expect(alertMessage(doctor)).toContainText('انتهت الجلسة');
+    await signIn(doctor, code);
+    await expect(alertMessage(doctor), 'a revoked code no longer works').toContainText('مفيهوش صلاحية');
+  });
+
+  test('there is no edit page for unknown or not-yet-activated cards', async ({ page }) => {
+    expect((await page.goto('/c/not-a-real-token/edit'))?.status()).toBe(404);
+    await login(page);
+    const blank = await (await page.request.post('/api/cards/bulk', { data: { count: 1 } })).json();
+    expect((await page.goto(`/c/${blank.cards[0].token}/edit`))?.status()).toBe(404);
+    expect((await page.request.post(`/api/cards/${blank.cards[0].token}/doctor-access`)).status(), 'no edit code before activation').toBe(409);
+  });
+});
