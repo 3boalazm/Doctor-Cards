@@ -2,6 +2,8 @@
 // Stored as one JSON object per card; every API route runs input through sanitizeExtras().
 
 /** day: 0 = Sunday … 6 = Saturday (same as Date#getDay). Times are 24h "HH:MM" in clinic local time (Africa/Cairo). */
+import { DEFAULT_THEME, isThemeId, type ThemeId } from './themes.ts'; // explicit extension: loaded directly by Node in scripts
+
 export type WorkingDay = { day: number; open: boolean; from: string; to: string };
 export type ProfileExtras = {
   workplaces: string[];
@@ -14,6 +16,8 @@ export type ProfileExtras = {
   /** Free text so staff can write "500 ج.م" or "350–500"; empty = hidden. */
   fees: { consultation: string; followUp: string };
   insurance: string[];
+  /** Accent colour of the public pages, picked by the doctor (see themes.ts). */
+  theme: ThemeId;
 };
 
 /** Display order: the Egyptian work week starts on Saturday. */
@@ -23,7 +27,7 @@ export const LIMITS = { workplaces: 5, credentials: 8, services: 16, insurance: 
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export const emptyExtras = (): ProfileExtras => ({ workplaces: [], bookingUrl: '', bookingPhone: '', hours: [], hoursNote: '', credentials: [], services: [], fees: { consultation: '', followUp: '' }, insurance: [] });
+export const emptyExtras = (): ProfileExtras => ({ workplaces: [], bookingUrl: '', bookingPhone: '', hours: [], hoursNote: '', credentials: [], services: [], fees: { consultation: '', followUp: '' }, insurance: [], theme: DEFAULT_THEME });
 /** A full week, all closed, for editors to start from. */
 export const defaultHours = (): WorkingDay[] => DAY_ORDER.map((day) => ({ day, open: false, from: '10:00', to: '18:00' }));
 /** Fills any missing days so editors always show all seven rows, in display order. */
@@ -73,6 +77,7 @@ export function sanitizeExtras(input: unknown): ProfileExtras {
     services: list(source.services, LIMITS.services),
     fees: (() => { const fees = source.fees && typeof source.fees === 'object' ? source.fees as Record<string, unknown> : {}; return { consultation: text(fees.consultation, LIMITS.fee), followUp: text(fees.followUp, LIMITS.fee) }; })(),
     insurance: list(source.insurance, LIMITS.insurance),
+    theme: isThemeId(source.theme) ? source.theme : DEFAULT_THEME,
   };
 }
 /** For values read back from storage (may be missing on older records, or a JSON string from Postgres). */

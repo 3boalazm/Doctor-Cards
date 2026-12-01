@@ -9,6 +9,9 @@
   --b-lime:#c8f169;
   --b-lime-ink:#0c0d10;
   --b-lime-soft:rgba(200,241,105,.14);
+  /* theme: profile pages set --b-lime / --b-lime-soft / --b-lime-deep inline from src/lib/themes.ts */
+  --b-lime-deep:#3f6b00;
+  --b-accent-text:var(--b-lime);
   /* re-theme the shared parts (top bar, language switch, share sheet, toast, claim form) */
   --accent:var(--b-lime);--accent-soft:var(--b-lime);--ink:var(--b-lime-ink);
   --text:var(--b-text);--text-2:#c7cad1;--text-3:var(--b-muted);
@@ -100,7 +103,9 @@
 .b-copy{flex:none;width:36px;height:36px;border:0;border-radius:12px;display:grid;place-items:center;background:transparent;color:var(--b-muted);cursor:pointer}
 .b-copy:hover{background:var(--b-tile);color:var(--b-text)}
 .b-copy.is-done{color:var(--b-lime)}
-.b-footer{display:flex;flex-direction:column;gap:4px;padding:10px 6px 0;font-size:11px;color:var(--b-muted);text-align:center}
+.b-more{width:min(100%,480px);display:grid;gap:8px;margin:8px auto 0}
+.b-more>*{animation-delay:.2s}
+.b-footer{width:min(100%,480px);margin:0 auto;display:flex;flex-direction:column;gap:4px;padding:10px 6px 0;font-size:11px;color:var(--b-muted);text-align:center}
 .b-footer .b-doctor-edit{align-self:center;margin-top:6px;padding:8px 4px;color:inherit;text-decoration:underline;text-underline-offset:3px}
 
 /* ── Dock ── */
@@ -185,20 +190,80 @@
   .doctor-profile-page.bento{
     --b-bg:#eef0ea;--b-tile:#ffffff;--b-tile-2:#f3f4ef;--b-line:rgba(12,13,16,.08);--b-text:#0c0d10;--b-muted:#666b73;--b-lime-soft:rgba(140,190,40,.16);
     --text-2:#3c4048;color-scheme:light;
+    --b-accent-text:var(--b-lime-deep);
   }
   .bento .b-open{background:#0c0d10}
   .bento .b-bars span.is-on{background:#c9ccd2}
   .bento .b-bars span.is-today.is-on{background:var(--b-lime)}
   .bento .b-bars span.is-today:not(.is-on){background:#e3c7c7}
-  .bento .b-week li.is-today{color:#3f6b00}
-  .bento .b-chips li svg,.bento .b-list li svg,.bento .b-row-icon,.bento .b-tile-icon,.bento .b-action-icon,.bento .b-dock-icon,.bento .b-go,.bento .b-address-chip svg{color:#4d7c00}
+  .bento .b-week li.is-today{color:var(--b-accent-text)}
+  .bento .b-chips li svg,.bento .b-list li svg,.bento .b-row-icon,.bento .b-tile-icon,.bento .b-action-icon,.bento .b-dock-icon,.bento .b-go,.bento .b-address-chip svg{color:var(--b-accent-text)}
   .bento .b-action:first-child .b-action-icon{color:var(--b-lime-ink)}
   .bento .b-bio{color:#2f333a}
   .bento .b-dock{background:rgba(255,255,255,.92)}
   .bento .b-dock-icon:hover{background:#e7e9e2}
-  .bento .b-slot[aria-pressed=true]{color:#3f6b00}
+  .bento .b-slot[aria-pressed=true]{color:var(--b-accent-text)}
   .bento .b-consent{color:#3c4048}
   .bento .b-error{color:#a3321f}
 }
 @media (prefers-reduced-motion:reduce){.b-tile{animation:none}}
 @media (max-width:360px){.b-hero.has-photo{padding-inline-start:18px;padding-top:150px}.b-portrait{inset-block:12px auto;height:126px;width:calc(100% - 24px)}}
+
+/* ── Wider screens: the pages use the full width ── */
+@media (min-width:700px){
+  .doctor-profile-page.bento{padding:24px 24px 40px}
+  .doctor-profile-page.bento.has-dock{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+  .bento .doctor-profile-top,.b-grid,.b-more,.b-footer{width:min(100%,920px)}
+  .bento .doctor-profile-top{margin-bottom:16px}
+  .b-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+  .b-tile{padding:18px;border-radius:24px}
+  .b-more{display:block;columns:2;column-gap:12px;margin-top:12px}
+  .b-more>.b-tile{break-inside:avoid;margin-bottom:12px}
+  .b-dock{width:min(calc(100% - 48px),560px)}
+  .b-page{width:min(100%,720px)}
+  .bento:has(.b-page) .doctor-profile-top{width:min(100%,720px)}
+}
+@media (min-width:1000px){
+  /* Booking: day + time on one side, the patient form stays in view on the other. */
+  .b-page.b-booking{width:min(100%,1180px);display:grid;grid-template-columns:minmax(0,1.35fr) minmax(340px,1fr);gap:12px;align-items:start}
+  .b-booking>*{grid-column:1}
+  .b-booking>.b-book-form{grid-column:2;grid-row:1 / span 8;position:sticky;top:20px}
+  .b-booking>.b-brand-row{grid-column:1 / -1}
+  .bento:has(.b-booking) .doctor-profile-top{width:min(100%,1180px)}
+  /* Directions: a large map beside the clinic card. */
+  .b-page.b-directions{width:min(100%,1320px);display:grid;grid-template-columns:minmax(0,1.7fr) minmax(340px,1fr);gap:12px;align-items:start}
+  .b-directions>*{grid-column:2}
+  .b-directions>.b-map{grid-column:1;grid-row:1 / span 6;height:calc(100vh - 130px);min-height:520px}
+  .b-directions>.b-brand-row{grid-column:1 / -1}
+  .bento:has(.b-directions) .doctor-profile-top{width:min(100%,1320px)}
+  /* The saved ticket keeps its card proportions. */
+  .b-page:has(.b-ticket),.bento:has(.b-ticket) .doctor-profile-top{width:min(100%,520px)}
+}
+@media (min-width:1100px){
+  .doctor-profile-page.bento{padding-inline:40px}
+  .bento .doctor-profile-top,.b-grid,.b-more,.b-footer{width:min(100%,1320px)}
+  .b-hero{grid-column:span 2;grid-row:span 2;min-height:300px;padding:28px}
+  .b-hero.has-photo{padding-inline-start:calc(40% + 18px)}
+  .b-portrait{inset-block:14px;inset-inline-start:14px;width:40%;height:calc(100% - 28px);border-radius:20px}
+  .b-kicker{top:22px;inset-inline-end:26px;font-size:12px}
+  .b-name{font-size:clamp(36px,3.3vw,54px)}
+  .b-alt,.b-sub{font-size:15px}
+  .b-hero-mark{width:190px;height:190px}
+  .b-fee,.b-today,.b-place,.b-ins{min-height:144px}
+  .b-big{font-size:40px}
+  .b-action{flex-direction:row;justify-content:center;gap:10px;font-size:14px}
+  .b-more{columns:3}
+}
+/* Hero actions: hidden on phones (the dock carries them), shown in the hero on desktop where the dock is hidden. */
+.b-hero-cta{display:none}
+@media (min-width:1100px){
+  .b-hero-cta{position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:18px}
+  .b-hero-book{height:50px;display:inline-flex;align-items:center;gap:8px;padding:0 22px;border-radius:16px;background:var(--b-lime-ink);color:var(--b-lime);font-size:15px;font-weight:700;text-decoration:none;transition:transform .12s}
+  .b-hero-book:active{transform:scale(.98)}
+  .b-hero-icon{width:50px;height:50px;display:grid;place-items:center;border:0;border-radius:16px;background:rgba(12,13,16,.1);color:var(--b-lime-ink);cursor:pointer;text-decoration:none}
+  .b-hero-icon:hover{background:rgba(12,13,16,.16)}
+  .b-hero :focus-visible{outline-color:var(--b-lime-ink)}
+  .b-dock{display:none}
+  .doctor-profile-page.bento.has-dock{padding-bottom:48px}
+  .b-booking>.b-book-form{grid-row:1 / span 5}
+}

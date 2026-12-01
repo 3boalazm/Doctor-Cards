@@ -8,6 +8,7 @@ import ClaimForm from './claim-form';
 import { useDialog } from '@/components/use-dialog';
 import { DAY_ORDER, clinicNow, emptyExtras, openStatus, type ProfileExtras } from '@/lib/profile-extras';
 import { Brand, DAYS, LangSwitch, formatRange, formatTime, useLocale, whatsappHref, type Locale } from './public-ui';
+import { themeVars } from '@/lib/themes';
 
 type Profile = { state?: 'ACTIVE' | 'UNCLAIMED'; serial?: string; doctorNameAr: string; doctorNameEn: string; specialty: string; phone: string; whatsapp: string; email: string; clinicAddress: string; mapsUrl: string; website: string; bio: string; portraitData?: string | null; extras?: Partial<ProfileExtras> };
 const copy = {
@@ -100,7 +101,7 @@ export default function ProfileClient({ token }: { token: string }) {
   const [placeMain, ...placeRest] = place.split(/[،,]/).map((part) => part.trim()).filter(Boolean);
   const showPlaceTile = Boolean(place || profile.mapsUrl);
 
-  return <main className="doctor-profile-page bento has-dock" dir={dir} lang={locale}>
+  return <main className="doctor-profile-page bento has-dock" dir={dir} lang={locale} style={themeVars(ex.theme)}>
     <header className="doctor-profile-top"><Brand/>{langSwitch}</header>
 
     <div className="b-grid">
@@ -111,6 +112,14 @@ export default function ProfileClient({ token }: { token: string }) {
         {altName && <p className="b-alt"><bdi>{altName}</bdi></p>}
         <p className="b-sub">{[profile.specialty, ex.workplaces[0]].filter(Boolean).join(' · ')}</p>
         {status && <span className={`b-open${status.open ? ' is-open' : ''}`}><i/>{statusText}</span>}
+        {/* Desktop: the main actions live in the hero instead of the floating dock (bento.css swaps them). */}
+        <div className="b-hero-cta">
+          {booking
+            ? <a className="b-hero-book" href={booking} {...external(booking)}><CalendarCheck size={18}/><span>{t.book}</span></a>
+            : <a className="b-hero-book" href={`/api/cards/${token}/vcf`}><ContactRound size={18}/><span>{t.save}</span></a>}
+          {booking && <a className="b-hero-icon" href={`/api/cards/${token}/vcf`} aria-label={t.save} title={t.save}><ContactRound size={18}/></a>}
+          <button type="button" className="b-hero-icon" onClick={() => setSheetOpen(true)} aria-label={t.shareTitle} title={t.shareTitle} aria-haspopup="dialog"><QrCode size={18}/></button>
+        </div>
         <Stethoscope className="b-hero-mark" aria-hidden="true"/>
       </section>
 
@@ -142,6 +151,10 @@ export default function ProfileClient({ token }: { token: string }) {
       {quick.length > 0 && <nav className="b-tile b-wide b-actions" aria-label={t.contactNav}>
         {quick.map((item) => <a key={item.key} className="b-action" href={item.href} {...external(item.href)}><span className="b-action-icon">{item.icon}</span><span>{item.label}</span></a>)}
       </nav>}
+    </div>
+
+    {/* One column on phones; two or three balanced columns on wider screens (bento.css). */}
+    <div className="b-more">
 
       {ex.services.length > 0 && <section className="b-tile b-wide"><h2>{t.services}</h2>
         <ul className="b-chips">{ex.services.map((item) => <li key={item} dir="auto">{item}</li>)}</ul>
@@ -179,8 +192,8 @@ export default function ProfileClient({ token }: { token: string }) {
         </li>)}</ul>
       </section>}
 
-      <footer className="b-footer b-wide"><span>{t.powered}</span><span>{t.disclaimer}</span><a className="b-doctor-edit" href={`/c/${token}/edit`}>{t.doctorEdit}</a></footer>
     </div>
+    <footer className="b-footer"><span>{t.powered}</span><span>{t.disclaimer}</span><a className="b-doctor-edit" href={`/c/${token}/edit`}>{t.doctorEdit}</a></footer>
 
     <div className="b-dock">
       {booking
