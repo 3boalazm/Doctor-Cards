@@ -19,6 +19,8 @@ test.describe('P0 · doctor self-edit', () => {
     await expect(access).toBeVisible();
     const code = (await access.locator('.pin-row b').innerText()).trim();
     expect(code).toMatch(CODE);
+    const link = (await access.locator('.access-link').innerText()).trim();
+    expect(link.endsWith(`/c/${card.token}/edit#code=${code}`), 'the ready link carries the code in the fragment only').toBe(true);
     await access.getByRole('button', { name: 'تمام' }).click();
 
     const doctorContext = await newUserContext();
@@ -88,6 +90,24 @@ test.describe('P0 · doctor self-edit', () => {
     await expect(alertMessage(doctor)).toContainText('انتهت الجلسة');
     await signIn(doctor, code);
     await expect(alertMessage(doctor), 'a revoked code no longer works').toContainText('مفيهوش صلاحية');
+  });
+
+  test('the link from the admin pre-fills the code: the doctor only confirms', async ({ page, newUserContext }) => {
+    await login(page);
+    const card = await createCard(page.request, { doctorNameAr: 'د. رابط جاهز', consentProfile: true, publish: true });
+    const { code } = await (await page.request.post(`/api/cards/${card.token}/doctor-access`)).json();
+    const doctorContext = await newUserContext();
+    const doctor = await doctorContext.newPage();
+    const requested: string[] = [];
+    doctor.on('request', (request) => requested.push(request.url()));
+    await doctor.goto(`/c/${card.token}/edit#code=${code}`);
+    await expect(doctor.getByRole('heading', { level: 1, name: 'كود التعديل جاهز' })).toBeVisible();
+    await expect(doctor.getByLabel('كود التعديل')).toHaveValue(code);
+    await expect.poll(() => doctor.evaluate(() => window.location.hash), { message: 'the code is removed from the address bar' }).toBe('');
+    expect(requested.some((url) => url.includes(code)), 'the code never appears in a request URL').toBe(false);
+    await expectNoA11yViolations(doctor, 'doctor-edit-link');
+    await doctor.getByRole('button', { name: 'تأكيد الدخول' }).click();
+    await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' })).toBeVisible();
   });
 
   test('there is no edit page for unknown or not-yet-activated cards', async ({ page }) => {
