@@ -13,8 +13,8 @@ type Editable = BasicFields & { serial: string; extras: ProfileExtras; portraitD
 const pick = (card: Editable): BasicFields => ({ doctorNameAr: card.doctorNameAr, doctorNameEn: card.doctorNameEn, specialty: card.specialty, phone: card.phone, whatsapp: card.whatsapp, email: card.email, clinicAddress: card.clinicAddress, mapsUrl: card.mapsUrl, website: card.website, bio: card.bio });
 
 const copy = {
-  ar: { kicker: 'تعديل بيانات الكارت', loginTitle: 'ادخل لتعديل بياناتك', loginHint: 'اكتب كود التعديل اللي وصلك من إدارة Doctor Cards أو اللي ظهر لك وقت تفعيل الكارت.', code: 'كود التعديل', codeHint: '8 حروف وأرقام، مثال: K7QM-3XPT', enter: 'دخول', entering: 'جارٍ الدخول...', title: 'بياناتك', hint: 'أي تعديل بتحفظه بيظهر فورًا على صفحتك.', published: 'الصفحة منشورة', unpublished: 'الصفحة مخفية حاليًا — كلّم الإدارة لو عاوز تنشرها', draft: 'الصفحة هتتنشر أول ما تحفظ بموافقتك', photo: 'الصورة الشخصية', photoAdd: 'إضافة صورة', photoChange: 'تغيير الصورة', photoRemove: 'إزالة', save: 'حفظ التعديلات', saving: 'جارٍ الحفظ...', saved: 'اتحفظ — التعديلات ظهرت على صفحتك.', view: 'عرض صفحتي', logout: 'خروج', loading: 'جارٍ التحميل...', expired: 'انتهت الجلسة أو اتغيّر كود التعديل. ادخل تاني.' },
-  en: { kicker: 'Edit card details', loginTitle: 'Sign in to edit your details', loginHint: 'Enter the edit code you received from Doctor Cards, or the one shown when you activated your card.', code: 'Edit code', codeHint: '8 letters and digits, e.g. K7QM-3XPT', enter: 'Sign in', entering: 'Signing in...', title: 'Your details', hint: 'Every change you save shows on your page immediately.', published: 'Your page is live', unpublished: 'Your page is hidden — contact Doctor Cards to publish it', draft: 'Your page goes live as soon as you save with consent', photo: 'Profile photo', photoAdd: 'Add photo', photoChange: 'Change photo', photoRemove: 'Remove', save: 'Save changes', saving: 'Saving...', saved: 'Saved — the changes are live on your page.', view: 'View my page', logout: 'Sign out', loading: 'Loading...', expired: 'Your session ended or the edit code changed. Sign in again.' },
+  ar: { kicker: 'تعديل بيانات الكارت', loginTitle: 'ادخل لتعديل بياناتك', loginHint: 'اكتب كود التعديل اللي وصلك من إدارة Doctor Cards أو اللي ظهر لك وقت تفعيل الكارت.', code: 'كود التعديل', codeHint: '8 حروف وأرقام، مثال: K7QM-3XPT', linkTitle: 'كود التعديل جاهز', linkHint: 'الكود اتحط تلقائيًا من الرابط. اضغط تأكيد الدخول وابدأ عدّل بياناتك.', confirm: 'تأكيد الدخول', enter: 'دخول', entering: 'جارٍ الدخول...', title: 'بياناتك', hint: 'أي تعديل بتحفظه بيظهر فورًا على صفحتك.', published: 'الصفحة منشورة', unpublished: 'الصفحة مخفية حاليًا — كلّم الإدارة لو عاوز تنشرها', draft: 'الصفحة هتتنشر أول ما تحفظ بموافقتك', photo: 'الصورة الشخصية', photoAdd: 'إضافة صورة', photoChange: 'تغيير الصورة', photoRemove: 'إزالة', save: 'حفظ التعديلات', saving: 'جارٍ الحفظ...', saved: 'اتحفظ — التعديلات ظهرت على صفحتك.', view: 'عرض صفحتي', logout: 'خروج', loading: 'جارٍ التحميل...', expired: 'انتهت الجلسة أو اتغيّر كود التعديل. ادخل تاني.' },
+  en: { kicker: 'Edit card details', loginTitle: 'Sign in to edit your details', loginHint: 'Enter the edit code you received from Doctor Cards, or the one shown when you activated your card.', code: 'Edit code', codeHint: '8 letters and digits, e.g. K7QM-3XPT', linkTitle: 'Your edit code is ready', linkHint: 'The code was filled in from your link. Confirm to start editing your details.', confirm: 'Confirm sign-in', enter: 'Sign in', entering: 'Signing in...', title: 'Your details', hint: 'Every change you save shows on your page immediately.', published: 'Your page is live', unpublished: 'Your page is hidden — contact Doctor Cards to publish it', draft: 'Your page goes live as soon as you save with consent', photo: 'Profile photo', photoAdd: 'Add photo', photoChange: 'Change photo', photoRemove: 'Remove', save: 'Save changes', saving: 'Saving...', saved: 'Saved — the changes are live on your page.', view: 'View my page', logout: 'Sign out', loading: 'Loading...', expired: 'Your session ended or the edit code changed. Sign in again.' },
 };
 
 export default function EditClient({ token }: { token: string }) {
@@ -22,6 +22,7 @@ export default function EditClient({ token }: { token: string }) {
   const t = copy[locale]; const en = locale === 'en';
   const [phase, setPhase] = useState<'loading' | 'login' | 'edit'>('loading');
   const [code, setCode] = useState(''); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
+  const [fromLink, setFromLink] = useState(false);
   const [card, setCard] = useState<Editable | null>(null);
   const [form, setForm] = useState<BasicFields>(emptyBasic); const [extras, setExtras] = useState<ExtrasFields>(emptyExtrasFields);
   const [portrait, setPortrait] = useState<string | null>(null); const [consentPhoto, setConsentPhoto] = useState(false); const [consentProfile, setConsentProfile] = useState(false);
@@ -36,6 +37,16 @@ export default function EditClient({ token }: { token: string }) {
     if (response.ok && data) { fill(data); setPhase('edit'); } else setPhase('login');
   }, [token]);
   useEffect(() => { void load(); }, [load]);
+  // Admin links carry the code in the fragment (#code=XXXX-XXXX): browsers never send it to the server, so it stays
+  // out of request logs. It only pre-fills the form — signing in still takes the doctor's tap — and is then removed
+  // from the address bar so it does not linger in history or screenshots.
+  useEffect(() => {
+    const match = /(?:^#|&)code=([A-Za-z0-9-]{8,12})/.exec(window.location.hash);
+    if (!match) return;
+    const raw = match[1].toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (raw.length === 8) { setCode(`${raw.slice(0, 4)}-${raw.slice(4)}`); setFromLink(true); }
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError('');
@@ -43,7 +54,7 @@ export default function EditClient({ token }: { token: string }) {
       const response = await fetch(`/api/cards/${token}/doctor`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || 'تعذر الدخول.');
-      setCode(''); await load();
+      setCode(''); setFromLink(false); await load();
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'حدث خطأ غير متوقع.'); }
     finally { setBusy(false); }
   };
@@ -68,11 +79,11 @@ export default function EditClient({ token }: { token: string }) {
   if (phase === 'loading') return <main className="doctor-profile-page" dir={en ? 'ltr' : 'rtl'} lang={locale}>{top}<p className="claim-hint" role="status">{t.loading}</p></main>;
 
   if (phase === 'login' || !card) return <main className="doctor-profile-page" dir={en ? 'ltr' : 'rtl'} lang={locale}>{top}<section className="claim-card">
-    <span className="claim-kicker"><i/> {t.kicker}</span><h1>{t.loginTitle}</h1><p>{t.loginHint}</p>
+    <span className="claim-kicker"><i/> {t.kicker}</span><h1>{fromLink ? t.linkTitle : t.loginTitle}</h1><p>{fromLink ? t.linkHint : t.loginHint}</p>
     <form className="claim-form" onSubmit={signIn}>
       <label className="claim-field claim-pin-field"><span>{t.code}</span><input dir="ltr" autoComplete="off" autoCapitalize="characters" spellCheck={false} required maxLength={12} value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} placeholder="XXXX-XXXX"/><small className="claim-hint">{t.codeHint}</small></label>
       {error && <div className="claim-error" role="alert">{error}</div>}
-      <button className="claim-submit" disabled={busy}>{busy ? t.entering : <><KeyRound size={17}/>{t.enter}</>}</button>
+      <button className="claim-submit" disabled={busy}>{busy ? t.entering : <><KeyRound size={17}/>{fromLink ? t.confirm : t.enter}</>}</button>
     </form>
   </section></main>;
 
