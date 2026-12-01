@@ -397,3 +397,23 @@
   .sheet-secondary{background:#fff;border-color:rgba(20,45,70,.1)}
 }
 .claim-pin-field input{letter-spacing:.35em;font-size:22px;text-align:center;font-variant-numeric:tabular-nums}
+
+/* ── Doctor self-edit: edit-code screen after activation, and the edit page ── */
+.claim-card.doctor-edit{width:min(100%,640px)}
+.edit-code-box{display:flex;align-items:center;gap:12px;padding:14px 16px;margin-bottom:16px;border-radius:18px;border:1px dashed rgba(90,205,235,.5);background:rgba(31,182,217,.08);color:var(--accent-soft)}
+.edit-code-box b{flex:1;font:600 22px var(--latin);letter-spacing:3px;color:var(--text)}
+.edit-code-box button,.claim-secondary{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:999px;border:1px solid var(--edge);background:var(--glass);color:var(--text);font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none}
+.claim-done-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.claim-done-actions .claim-submit{flex:1;min-width:180px}
+.claim-card>p.edit-status{display:inline-block;margin:0 0 16px;padding:6px 12px;border-radius:999px;font-size:12.5px;line-height:1.5;border:1px solid var(--edge);color:var(--text-2)}
+.claim-card>p.edit-status.published{color:#7fe3b0;border-color:rgba(60,200,130,.35);background:rgba(60,200,130,.1)}
+.claim-success{background:rgba(60,200,130,.12);border:1px solid rgba(60,200,130,.35);border-radius:12px;padding:10px 12px;color:#9ff0c4;font-size:13px}
+.edit-photo{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.edit-photo img,.edit-photo-empty{width:64px;height:64px;border-radius:18px;object-fit:cover;border:1px solid var(--edge)}
+.edit-photo-empty{display:grid;place-items:center;background:var(--glass)}
+@media (prefers-color-scheme:light){
+  .edit-code-box{color:#0a7ea6;border-color:rgba(31,182,217,.45)}
+  .edit-code-box button,.claim-secondary{background:#fff;border-color:rgba(27,22,19,.12)}
+  .claim-card>p.edit-status.published{color:#0f6b40;background:rgba(60,200,130,.1)}
+  .claim-success{color:#0f6b40;background:rgba(60,200,130,.1)}
+}

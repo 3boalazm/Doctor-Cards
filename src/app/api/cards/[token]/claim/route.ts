@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { claimUnclaimedCard } from '@/lib/store';
 import { sanitizeCardInput } from '@/lib/card-input';
 import { clientIp } from '@/lib/auth';
+import { DOCTOR_COOKIE, createDoctorSessionToken, doctorCookieOptions } from '@/lib/doctor-access';
 
 export const runtime = 'nodejs';
 
@@ -30,5 +31,9 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (result.reason === 'missing-pin') return NextResponse.json({ error: 'هذا الكارت بلا كود تفعيل. راجع الإدارة لتوليده من لوحة التحكم.' }, { status: 409 });
     return NextResponse.json({ error: 'كود التفعيل غير صحيح. الكود مطبوع على الكارت أو يصلك مع التسليم.' }, { status: 401 });
   }
-  return NextResponse.json({ status: result.card.status, serial: result.card.serial });
+  // The doctor's edit code is shown once; this device is also signed in for editing straight away.
+  const response = NextResponse.json({ status: result.card.status, serial: result.card.serial, editCode: result.editCode }, { headers: { 'Cache-Control': 'no-store' } });
+  const sessionToken = createDoctorSessionToken({ token, cardId: result.card.id, version: result.editVersion });
+  if (sessionToken) response.cookies.set(DOCTOR_COOKIE, sessionToken, doctorCookieOptions);
+  return response;
 }
