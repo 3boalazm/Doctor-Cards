@@ -8,6 +8,7 @@ import { bookingSlots } from '@/lib/booking';
 import type { PublicProfile } from '../public-profile';
 import { Brand, DAYS, LangSwitch, formatDate, formatTime, useLocale, whatsappHref, type Locale } from '../public-ui';
 import { renderTicketPng, type TicketData } from './ticket-image';
+import { themeVars } from '@/lib/themes';
 
 const copy = {
   ar: { back: 'البروفايل', title: 'احجز موعد', pickDay: 'اختار اليوم', pickTime: 'اختار الميعاد', name: 'اسم المريض', phone: 'رقم الموبايل', note: 'ملاحظة للعيادة (اختياري)', consent: 'أوافق إن اسمي ورقمي يوصلوا للعيادة عشان يأكدوا الحجز. بياناتي بتتمسح تلقائيًا بعد 60 يوم من الميعاد.', submit: 'أكّد طلب الحجز', sending: 'جارٍ الإرسال...', noSlots: 'مفيش مواعيد متاحة الأيام الجاية — كلّم العيادة.', today: 'النهارده', tomorrow: 'بكرة', ticketTitle: 'تذكرتك جاهزة', ticketHint: 'ده طلب حجز — العيادة هتكلمك تأكد الميعاد. احفظ التذكرة وابعتها للدكتور.', save: 'احفظ التذكرة صورة', sendDoctor: 'ابعتها للدكتور واتساب', callClinic: 'اتصل بالعيادة', another: 'حجز تاني', previous: 'عندك تذكرة محفوظة', showPrevious: 'افتح التذكرة', language: 'اللغة', error: 'تعذر إرسال الطلب. حاول تاني.', errName: 'اكتب اسم المريض.', errPhone: 'اكتب رقم موبايل صحيح.', errSlot: 'اختار يوم وميعاد.', errConsent: 'لازم توافق على مشاركة بياناتك مع العيادة.', doctor: 'الطبيب', from: 'من', to: 'إلى', day: 'اليوم', time: 'الميعاد', fee: 'الكشف', followUp: 'الإعادة', insurance: 'التأمين', clinicPhone: 'تليفون العيادة', clinic: 'العيادة', saved: 'اتحفظت التذكرة', waMessage: (b: TicketData, phone: string, note: string) => `طلب حجز ${b.code}\nالاسم: ${b.patientName}\nالموبايل: ${phone}\nالميعاد: ${b.dateLabel} — ${b.timeLabel}${note ? `\nملاحظة: ${note}` : ''}\n(من صفحة Doctor Cards)` },
@@ -99,7 +100,7 @@ export default function BookingClient({ token, profile }: { token: string; profi
     <div><b>{doctorName}</b><small>{profile.specialty}</small></div>
   </div></section>;
 
-  if (ticket) return <main className="doctor-profile-page bento" dir={locale === 'ar' ? 'rtl' : 'ltr'} lang={locale}>
+  if (ticket) return <main className="doctor-profile-page bento" dir={locale === 'ar' ? 'rtl' : 'ltr'} lang={locale} style={themeVars(ex.theme)}>
     {header}
     <div className="b-page">
       <h1 className="b-name" style={{ fontSize: 24, margin: '4px 4px 0' }}>{t.ticketTitle}</h1>
@@ -131,14 +132,14 @@ export default function BookingClient({ token, profile }: { token: string; profi
         {clinicPhone && <a className="b-btn b-btn-ghost" href={`tel:${clinicPhone}`}><Phone size={17}/>{t.callClinic}</a>}
       </div>
       <button type="button" className="b-btn b-btn-ghost" onClick={() => { setTicket(null); setTime(''); setConsent(false); }}>{t.another}</button>
-      <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}><Brand/></div>
+      <div className="b-brand-row" style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}><Brand/></div>
     </div>
     {notice && <div role="status" className="profile-share-toast">{notice}</div>}
   </main>;
 
-  return <main className="doctor-profile-page bento" dir={locale === 'ar' ? 'rtl' : 'ltr'} lang={locale}>
+  return <main className="doctor-profile-page bento" dir={locale === 'ar' ? 'rtl' : 'ltr'} lang={locale} style={themeVars(ex.theme)}>
     {header}
-    <form className="b-page" onSubmit={submit} noValidate>
+    <form className="b-page b-booking" onSubmit={submit} noValidate>
       <h1 className="b-name" style={{ fontSize: 26, margin: '4px 4px 0' }}>{t.title}</h1>
       {mini}
       {previous && <section className="b-tile" style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -157,7 +158,7 @@ export default function BookingClient({ token, profile }: { token: string; profi
           <section className="b-tile"><h2>{t.pickTime}</h2>
             <div className="b-slots" role="group" aria-label={t.pickTime}>{(selectedDay?.slots ?? []).map((slot) => <button key={slot} type="button" className="b-slot" aria-pressed={slot === time} onClick={() => setTime(slot)} dir="ltr">{formatTime(slot, locale)}</button>)}</div>
           </section>
-          <section className="b-tile" style={{ gap: 12 }}>
+          <section className="b-tile b-book-form" style={{ gap: 12 }}>
             <label className="b-field">{t.name}<input value={patientName} onChange={(e) => setPatientName(e.target.value)} autoComplete="name" maxLength={60}/></label>
             <label className="b-field">{t.phone}<input value={patientPhone} onChange={(e) => setPatientPhone(e.target.value)} type="tel" inputMode="tel" autoComplete="tel" dir="ltr" maxLength={20} placeholder="01xxxxxxxxx"/></label>
             <label className="b-field">{t.note}<textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={140} rows={2}/></label>
@@ -166,7 +167,7 @@ export default function BookingClient({ token, profile }: { token: string; profi
             <button className="b-btn b-btn-lime" disabled={sending}><CalendarCheck size={17}/>{sending ? t.sending : time && selectedDay ? `${t.submit} · ${formatTime(time, locale)}` : t.submit}</button>
           </section>
         </>}
-      <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}><Brand/></div>
+      <div className="b-brand-row" style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}><Brand/></div>
     </form>
   </main>;
 }

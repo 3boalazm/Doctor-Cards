@@ -39,6 +39,7 @@ try {
   await run(process.execPath, ['scripts/profile-extras-test.mjs'], env);
   await run(process.execPath, ['scripts/booking-test.mjs'], env);
   await run(process.execPath, ['scripts/doctor-access-test.mjs'], env);
+  await run(process.execPath, ['scripts/themes-test.mjs'], env);
   await run(process.execPath, ['scripts/ops-hardening-test.mjs'], env);
   await run(process.execPath, ['scripts/pg-store-test.mjs'], env);
   await run(process.execPath, ['scripts/pg-concurrency-test.mjs'], env); // needs TEST_DATABASE_URL (CI); skips otherwise

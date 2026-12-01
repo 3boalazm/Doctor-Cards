@@ -1,4 +1,4 @@
-import { test, expect, login, createCard, findCard, openCardPanel, alertMessage, auditActions, expectNoA11yViolations, expectNoHorizontalOverflow } from './support/fixtures';
+import { test, expect, login, createCard, findCard, openCardPanel, alertMessage, auditActions, expectNoA11yViolations, expectNoHorizontalOverflow, RICH_PROFILE } from './support/fixtures';
 import type { Page } from '@playwright/test';
 
 const CODE = /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
@@ -108,6 +108,45 @@ test.describe('P0 · doctor self-edit', () => {
     await expectNoA11yViolations(doctor, 'doctor-edit-link');
     await doctor.getByRole('button', { name: 'تأكيد الدخول' }).click();
     await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' })).toBeVisible();
+  });
+
+  test('the doctor picks a page colour; profile, booking and directions use it and fill a desktop screen', async ({ page, newUserContext }) => {
+    await login(page);
+    const card = await createCard(page.request, { ...RICH_PROFILE, doctorNameAr: 'د. لون الصفحة', clinicAddress: 'المعادي، القاهرة', extras: { ...RICH_PROFILE.extras, hours: [6, 0, 1, 2, 3, 4, 5].map((day) => ({ day, open: true, from: '00:00', to: '23:30' })) } });
+    const { code } = await (await page.request.post(`/api/cards/${card.token}/doctor-access`)).json();
+    const doctor = await (await newUserContext()).newPage();
+    await doctor.goto(`/c/${card.token}/edit#code=${code}`);
+    await doctor.getByRole('button', { name: 'تأكيد الدخول' }).click();
+    await expect(doctor.getByRole('heading', { level: 1, name: 'بياناتك' })).toBeVisible();
+    await expect(doctor.getByRole('radio', { name: 'ليموني' }), 'lime is the default').toBeChecked();
+    await expect(doctor.getByRole('group', { name: /لون صفحتك/ }).getByRole('radio')).toHaveCount(10);
+    await doctor.getByRole('radio', { name: 'بنفسجي' }).check();
+    await doctor.getByRole('button', { name: 'حفظ التعديلات' }).click();
+    await expect(doctor.getByRole('status').filter({ hasText: 'اتحفظ' })).toBeVisible();
+    await doctor.reload();
+    await expect(doctor.getByRole('radio', { name: 'بنفسجي' }), 'the choice is saved').toBeChecked();
+
+    const patient = await (await newUserContext()).newPage();
+    await patient.context().route((url) => url.hostname.endsWith("google.com"), (route) => route.abort()); // the external map embed is not under test
+    await patient.setViewportSize({ width: 1440, height: 900 });
+    for (const path of ['', '/book', '/directions']) {
+      await patient.goto(`/c/${card.token}${path}`);
+      await expect(patient.locator('main.bento')).toHaveAttribute('style', /--b-lime:\s*#c4b5fd/);
+      await expectNoHorizontalOverflow(patient, `desktop ${path || '/profile'}`);
+    }
+    await patient.goto(`/c/${card.token}`);
+    const grid = await patient.locator('.b-grid').boundingBox();
+    expect(grid!.width, 'the profile uses the wide screen').toBeGreaterThan(1200);
+    await expect(patient.locator('.b-dock'), 'desktop shows the actions in the hero instead of the floating dock').toBeHidden();
+    await expect(patient.getByRole('link', { name: 'احجز موعد' })).toBeVisible();
+    await expectNoA11yViolations(patient, 'profile-desktop-violet');
+    // An admin edit keeps the doctor's colour.
+    const admin = await page.request.get(`/api/cards/${card.token}?mode=admin`);
+    const current = await admin.json();
+    expect(current.extras.theme).toBe('violet');
+    const resave = await page.request.patch(`/api/cards/${card.token}`, { data: { ...current, specialty: 'قلب وأوعية' } });
+    expect(resave.ok()).toBeTruthy();
+    expect((await (await page.request.get(`/api/cards/${card.token}?mode=admin`)).json()).extras.theme).toBe('violet');
   });
 
   test('there is no edit page for unknown or not-yet-activated cards', async ({ page }) => {

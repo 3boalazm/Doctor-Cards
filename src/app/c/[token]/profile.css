@@ -408,6 +408,15 @@
 .claim-card>p.edit-status{display:inline-block;margin:0 0 16px;padding:6px 12px;border-radius:999px;font-size:12.5px;line-height:1.5;border:1px solid var(--edge);color:var(--text-2)}
 .claim-card>p.edit-status.published{color:#7fe3b0;border-color:rgba(60,200,130,.35);background:rgba(60,200,130,.1)}
 .claim-success{background:rgba(60,200,130,.12);border:1px solid rgba(60,200,130,.35);border-radius:12px;padding:10px 12px;color:#9ff0c4;font-size:13px}
+.theme-picker{min-width:0;margin:0;padding:0;border:0}
+.theme-picker legend{display:flex;flex-direction:column;gap:2px;padding:0;margin-bottom:10px;font-size:12.5px;color:var(--text-2)}
+.theme-swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.theme-swatch{position:relative;display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 10px;border-radius:14px;border:1.5px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:var(--text);font-size:13px;cursor:pointer}
+.theme-swatch input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.theme-dot{flex:none;width:22px;height:22px;border-radius:50%;background:var(--sw);box-shadow:inset 0 0 0 1px rgba(0,0,0,.14)}
+.theme-swatch:has(input:checked){border-color:var(--sw);background:rgba(255,255,255,.1);font-weight:600}
+.theme-swatch:has(input:checked) .theme-dot{box-shadow:0 0 0 3px rgba(10,18,28,.9),0 0 0 5px var(--sw)}
+.theme-swatch:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .edit-photo{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .edit-photo img,.edit-photo-empty{width:64px;height:64px;border-radius:18px;object-fit:cover;border:1px solid var(--edge)}
 .edit-photo-empty{display:grid;place-items:center;background:var(--glass)}
@@ -417,3 +426,19 @@
   .claim-card>p.edit-status.published{color:#0f6b40;background:rgba(60,200,130,.1)}
   .claim-success{color:#0f6b40;background:rgba(60,200,130,.1)}
 }
+@media (prefers-color-scheme:light){
+  .theme-swatch{background:rgba(255,255,255,.7);border-color:rgba(27,22,19,.1)}
+  .theme-swatch:has(input:checked){border-color:var(--sw-deep);background:#fff}
+  .theme-swatch:has(input:checked) .theme-dot{box-shadow:0 0 0 3px #fff,0 0 0 5px var(--sw-deep)}
+}
+/* Activation and doctor-edit forms use the extra room on desktop. */
+@media (min-width:1000px){
+  .claim-card{width:min(100%,720px);padding:32px}
+  .claim-card.claim-done{width:min(100%,540px)}
+  .claim-card.doctor-edit{width:min(100%,1080px)}
+  .doctor-edit .claim-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .doctor-profile-page:has(.claim-card) .doctor-profile-top{width:min(100%,720px)}
+  .doctor-profile-page:has(.claim-done) .doctor-profile-top{width:min(100%,540px)}
+  .doctor-profile-page:has(.doctor-edit) .doctor-profile-top{width:min(100%,1080px)}
+}
+@media (min-width:1000px){.theme-swatches{grid-template-columns:repeat(5,minmax(0,1fr))}}

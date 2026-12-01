@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import { resizePortrait } from '@/lib/resize-portrait';
 import { defaultHours, fullWeek, type ProfileExtras } from '@/lib/profile-extras';
 import { CONSENT_TEXT_VERSION } from '@/lib/consent';
+import { DEFAULT_THEME } from '@/lib/themes';
 import { AUDIT_ACTION_LABELS } from '@/lib/audit';
 import HoursEditor from '@/components/hours-editor';
 import MedicalLineArt from '@/components/medical-line-art';
@@ -23,7 +24,7 @@ type Card = {
 type FormValues = Omit<Card, 'id' | 'serial' | 'token' | 'status' | 'distributionStatus' | 'profileStatus' | 'printStatus' | 'hasClaimPin' | 'hasDoctorAccess' | 'hasPortrait' | 'createdAt' | 'scans' | 'extras'> & { extras: ExtrasForm };
 // List sections are edited as one-item-per-line text; the API splits and sanitizes them.
 type ExtrasForm = Omit<ProfileExtras, 'workplaces' | 'credentials' | 'services' | 'insurance'> & { workplaces: string; credentials: string; services: string; insurance: string };
-const toExtrasForm = (extras?: ProfileExtras): ExtrasForm => ({ workplaces: (extras?.workplaces ?? []).join('\n'), bookingUrl: extras?.bookingUrl ?? '', bookingPhone: extras?.bookingPhone ?? '', hours: extras?.hours?.length ? fullWeek(extras.hours) : defaultHours(), hoursNote: extras?.hoursNote ?? '', credentials: (extras?.credentials ?? []).join('\n'), services: (extras?.services ?? []).join('\n'), fees: { consultation: extras?.fees?.consultation ?? '', followUp: extras?.fees?.followUp ?? '' }, insurance: (extras?.insurance ?? []).join('\n') });
+const toExtrasForm = (extras?: ProfileExtras): ExtrasForm => ({ workplaces: (extras?.workplaces ?? []).join('\n'), bookingUrl: extras?.bookingUrl ?? '', bookingPhone: extras?.bookingPhone ?? '', hours: extras?.hours?.length ? fullWeek(extras.hours) : defaultHours(), hoursNote: extras?.hoursNote ?? '', credentials: (extras?.credentials ?? []).join('\n'), services: (extras?.services ?? []).join('\n'), fees: { consultation: extras?.fees?.consultation ?? '', followUp: extras?.fees?.followUp ?? '' }, insurance: (extras?.insurance ?? []).join('\n'), theme: extras?.theme ?? DEFAULT_THEME });
 const blank: FormValues = { doctorNameAr: '', doctorNameEn: '', specialty: '', phone: '', whatsapp: '', email: '', clinicAddress: '', mapsUrl: '', website: '', bio: '', edition: 'STANDARD', consentProfile: false, consentPhoto: false, portraitData: null, extras: toExtrasForm() };
 const editionName = { STANDARD: 'Standard', LIMITED: 'Limited', DEMO: 'نسخة تجريبية' };
 const profileStatusName = { DRAFT: 'مسودة', PUBLISHED: 'منشور', UNPUBLISHED: 'غير منشور' };
